@@ -24,6 +24,7 @@ import {
   suggestStudentEmail,
   type ProvisionAccountResult,
 } from '../../lib/adminUserProvisioning.ts';
+import { mergeClassesWithDefaults } from '../../lib/classOptions.ts';
 import { logAuditEvent } from '../../lib/curriculumService.ts';
 import type { ClassLevel, UserProfile } from '../../types/curriculum.ts';
 
@@ -62,7 +63,8 @@ export function BulkRegisterStudentsModal({
   onClose,
   onAccountsCreated,
 }: BulkRegisterStudentsModalProps) {
-  const defaultClass = classes[0]?.id || 'class_4';
+  const allClasses = mergeClassesWithDefaults(classes);
+  const defaultClass = allClasses[0]?.id || 'class_4';
   const [entryMode, setEntryMode] = useState<'rows' | 'paste'>('rows');
   const [batchClassId, setBatchClassId] = useState<string>(defaultClass);
   const [batchRole, setBatchRole] = useState<'student' | 'teacher'>('student');
@@ -84,7 +86,7 @@ export function BulkRegisterStudentsModal({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const getClassName = (classId: string) =>
-    classes.find((c) => c.id === classId)?.className || classId || 'Class 4';
+    allClasses.find((c) => c.id === classId)?.className || classId || 'Class 4';
 
   const updateRow = (id: string, patch: Partial<DraftRow>) => {
     setRows((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
@@ -141,7 +143,7 @@ export function BulkRegisterStudentsModal({
       const parts = line.split(/[,\t;]+/).map((p) => p.trim());
       const name = parts[0] || 'Student';
       const maybeClass = parts[3]
-        ? classes.find((c) => c.className.toLowerCase() === parts[3].toLowerCase())?.id
+        ? allClasses.find((c) => c.className.toLowerCase() === parts[3].toLowerCase())?.id
         : undefined;
       const classId = maybeClass || batchClassId;
       const email =
@@ -351,7 +353,7 @@ export function BulkRegisterStudentsModal({
                       onChange={(e) => setBatchClassId(e.target.value)}
                       className="px-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-white"
                     >
-                      {classes.map((c) => (
+                      {allClasses.map((c) => (
                         <option key={c.id} value={c.id}>
                           {c.className}
                         </option>
@@ -549,7 +551,7 @@ export function BulkRegisterStudentsModal({
                                   onChange={(e) => updateRow(row.id, { classId: e.target.value })}
                                   className="w-full px-2 py-1.5 border border-slate-200 rounded-md bg-white"
                                 >
-                                  {classes.map((c) => (
+                                  {allClasses.map((c) => (
                                     <option key={c.id} value={c.id}>
                                       {c.className}
                                     </option>

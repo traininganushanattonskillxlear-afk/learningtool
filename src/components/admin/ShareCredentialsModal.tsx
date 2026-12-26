@@ -11,14 +11,22 @@ import type { UserProfile } from '../../types/curriculum.ts';
 interface ShareCredentialsModalProps {
   user: UserProfile;
   classNameLabel: string;
+  registerNumber?: string;
+  schoolName?: string;
+  username?: string;
   sessionPassword?: string;
+  isAdmin?: boolean;
   onClose: () => void;
 }
 
 export function ShareCredentialsModal({
   user,
   classNameLabel,
+  registerNumber,
+  schoolName,
+  username,
   sessionPassword,
+  isAdmin = true,
   onClose,
 }: ShareCredentialsModalProps) {
   const [copied, setCopied] = useState(false);
@@ -29,6 +37,9 @@ export function ShareCredentialsModal({
   const shareMessage = buildCredentialsShareMessage({
     name: user.name,
     email: user.email,
+    username,
+    registerNumber,
+    schoolName,
     password: sessionPassword,
     className: classNameLabel,
     role: user.role,
@@ -66,7 +77,8 @@ export function ShareCredentialsModal({
           <div>
             <h3 className="font-display text-base font-bold">Share Login Details</h3>
             <p className="text-xs text-slate-300">
-              {user.name} · {classNameLabel}
+              {user.name}
+              {registerNumber ? ` (${registerNumber})` : ''} · {classNameLabel}
             </p>
           </div>
           <button
@@ -92,18 +104,30 @@ export function ShareCredentialsModal({
           )}
 
           <div className="bg-[#F8FAFC] border border-slate-200 rounded-xl p-4 space-y-2 text-xs">
+            {registerNumber && (
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">Register No.</span>
+                <span className="font-mono font-bold text-[#0284C7]">{registerNumber}</span>
+              </div>
+            )}
+            {schoolName && (
+              <div className="flex justify-between gap-2">
+                <span className="text-slate-500">School</span>
+                <span className="font-medium text-[#0B1B4A]">{schoolName}</span>
+              </div>
+            )}
             <div className="flex justify-between gap-2">
               <span className="text-slate-500">Login URL</span>
               <span className="font-mono text-[#0B1B4A] truncate">{getAppLoginUrl()}</span>
             </div>
             <div className="flex justify-between gap-2">
-              <span className="text-slate-500">Username (Email)</span>
-              <span className="font-mono text-[#0B1B4A] font-semibold">{user.email}</span>
+              <span className="text-slate-500">Username</span>
+              <span className="font-mono text-[#0B1B4A] font-semibold">{username || user.email}</span>
             </div>
             <div className="flex justify-between gap-2">
               <span className="text-slate-500">Password</span>
               <span className="font-mono text-[#0284C7] font-semibold">
-                {sessionPassword || 'Hidden (not stored in plain text)'}
+                {sessionPassword || 'Hidden (Admin can change password)'}
               </span>
             </div>
           </div>
@@ -142,10 +166,10 @@ export function ShareCredentialsModal({
             </a>
           </div>
 
-          {!sessionPassword && (
+          {isAdmin && !sessionPassword && (
             <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-3">
               <span className="text-[11px] text-slate-500">
-                Need to reset this student’s password?
+                Send password reset email (Admin only):
               </span>
               <button
                 type="button"

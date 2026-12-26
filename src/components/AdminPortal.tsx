@@ -4,6 +4,7 @@ import {
   Database,
   Download,
   Eye,
+  KeyRound,
   Loader2,
   Pencil,
   Plus,
@@ -29,6 +30,7 @@ import {
   apiGenerateWeeklyAssignment,
   downloadWeeklyWorksheetPdf,
 } from '../lib/apiClient.ts';
+import { mergeClassesWithDefaults } from '../lib/classOptions.ts';
 import {
   adminUpdateUser,
   deleteClassLevel,
@@ -53,6 +55,7 @@ import type {
   ClassLevel,
   Lesson,
   RoleRequest,
+  StudentDirectoryEntry,
   StudentProgress,
   Subject,
   Syllabus,
@@ -62,8 +65,10 @@ import type {
 } from '../types/curriculum.ts';
 import { AttendancePanel } from './admin/AttendancePanel.tsx';
 import { BulkRegisterStudentsModal } from './admin/BulkRegisterStudentsModal.tsx';
+import { ChangePasswordModal } from './admin/ChangePasswordModal.tsx';
 import { LessonEditorModal } from './admin/LessonEditorModal.tsx';
 import { ShareCredentialsModal } from './admin/ShareCredentialsModal.tsx';
+import { StudentRegisterPanel } from './admin/StudentRegisterPanel.tsx';
 import { StudentSubmissionsModal } from './admin/StudentSubmissionsModal.tsx';
 import {
   SyllabusUploadPanel,
@@ -76,6 +81,7 @@ export type AdminNavKey =
   | 'daily_content'
   | 'syllabus'
   | 'classes_subjects'
+  | 'student_register'
   | 'attendance'
   | 'users_reports'
   | 'audit_logs';
@@ -92,6 +98,8 @@ interface AdminPortalProps {
   topics: Topic[];
   lessons: Lesson[];
   users: UserProfile[];
+  studentDirectory?: StudentDirectoryEntry[];
+  studentDirectorySynced?: boolean;
   allProgress: StudentProgress[];
   attendanceRecords?: AttendanceRecord[];
   attendanceSynced?: boolean;
@@ -112,6 +120,8 @@ export function AdminPortal({
   topics,
   lessons,
   users,
+  studentDirectory = [],
+  studentDirectorySynced = true,
   allProgress,
   attendanceRecords = [],
   attendanceSynced = true,
@@ -147,8 +157,16 @@ export function AdminPortal({
   const [selectedStudent, setSelectedStudent] = useState<UserProfile | null>(null);
   const [showBulkRegister, setShowBulkRegister] = useState(false);
   const [shareTargetUser, setShareTargetUser] = useState<UserProfile | null>(null);
+  const [passwordTargetUser, setPasswordTargetUser] = useState<UserProfile | null>(null);
   // In-memory only (cleared on refresh) so admin can re-share newly created passwords during the same session
   const [sessionPasswords, setSessionPasswords] = useState<Record<string, string>>({});
+
+  const allClasses = useMemo(() => mergeClassesWithDefaults(classes), [classes]);
+  const dirByUid = useMemo(() => {
+    const map = new Map<string, StudentDirectoryEntry>();
+    for (const d of studentDirectory) map.set(d.uid, d);
+    return map;
+  }, [studentDirectory]);
 
   useEffect(() => {
     try {
@@ -1027,13 +1045,30 @@ export function AdminPortal({
         </div>
       )}
 
-      {/* ATTENDANCE */}
+      {/* STUDENT REGISTER (placed BEFORE Attendance) */}
+      {activeNav === 'student_register' && (
+        <StudentRegisterPanel
+          actor={actor}
+          isAdmin={isAdmin}
+          classes={classes}
+          students={students}
+          directory={studentDirectory}
+          directorySynced={studentDirectorySynced}
+          sessionPasswords={sessionPasswords}
+          onUpdateSessionPasswords={(patch) =>
+            setSessionPasswords((prev) => ({ ...prev, ...patch }))
+          }
+          onRefresh={onRefreshAll}
+        />
+      )}
+
+      {/* ATTENDANCE (Date-wise only) */}
       {activeNav === 'attendance' && (
         <AttendancePanel
           actor={actor}
           classes={classes}
-          lessons={lessons}
           students={students}
+          studentDirectory={studentDirectory}
           attendanceRecords={attendanceRecords}
           attendanceSynced={attendanceSynced}
           onRefresh={onRefreshAll}
@@ -1145,8 +1180,8 @@ export function AdminPortal({
                   onChange={(e) => setUserClassFilter(e.target.value)}
                   className="px-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-white"
                 >
-                  <option value="all">All Classes</option>
-                  {classes.map((c) => (
+                  <option value="all">All Classes (4–9)</option>
+                  {allClasses.map((c) => (
                     <option key={c.id} value={c.id}>{c.className}</option>
                   ))}
                 </select>
@@ -1184,6 +1219,11 @@ export function AdminPortal({
                         <tr key={u.uid} className="hover:bg-slate-50">
                           <td className="px-5 py-3">
                             <div className="font-medium text-[#0B1B4A] flex items-center gap-2">
+                              {dirByUid.get(u.uid)?.registerNumber && (
+                                <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-100 text-[#0284C7]">
+                                  {dirByUid.get(u.uid)?.registerNumber}
+                                </span>
+                              )}
                               {u.name}
                               {isPendingTeacher && (
                                 <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
@@ -1191,7 +1231,10 @@ export function AdminPortal({
                                 </span>
                               )}
                             </div>
-                            <div className="text-xs text-slate-500">{u.email}</div>
+                            <div className="text-xs text-slate-500">
+                              {dirByUid.get(u.uid)?.schoolName ? `${dirByUid.get(u.uid)?.schoolName} · ` : ''}
+                              {dirByUid.get(u.uid)?.username || u.email}
+                            </div>
                           </td>
                           <td className="px-4 py-3 text-xs">
                             {isAdmin ? (
@@ -1200,12 +1243,12 @@ export function AdminPortal({
                                 onChange={(e) => void handleUserClassChange(u.uid, e.target.value)}
                                 className="px-2 py-1 text-xs border border-slate-200 rounded-md bg-[#F8FAFC]"
                               >
-                                {classes.map((c) => (
+                                {allClasses.map((c) => (
                                   <option key={c.id} value={c.id}>{c.className}</option>
                                 ))}
                               </select>
                             ) : (
-                              classes.find((c) => c.id === u.classId)?.className || '—'
+                              allClasses.find((c) => c.id === u.classId)?.className || '—'
                             )}
                           </td>
                           <td className="px-3 py-3 font-mono text-xs tabular-nums">{done}</td>
@@ -1248,6 +1291,17 @@ export function AdminPortal({
                               <ClipboardCheck className="w-3 h-3 text-[#0284C7]" />
                               Report
                             </button>
+                            {isAdmin && u.uid !== actor.uid && (
+                              <button
+                                type="button"
+                                onClick={() => setPasswordTargetUser(u)}
+                                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium border border-slate-200 text-[#0B1B4A] bg-white rounded-md hover:bg-slate-50 mr-1.5 cursor-pointer"
+                                title="Change password (Admin only)"
+                              >
+                                <KeyRound className="w-3 h-3 text-[#F15A29]" />
+                                Password
+                              </button>
+                            )}
                             {isAdmin && u.uid !== actor.uid && (
                               <button
                                 type="button"
@@ -1350,9 +1404,28 @@ export function AdminPortal({
       {shareTargetUser && (
         <ShareCredentialsModal
           user={shareTargetUser}
-          classNameLabel={classes.find((c) => c.id === shareTargetUser.classId)?.className || shareTargetUser.classId || 'Class 4'}
+          classNameLabel={allClasses.find((c) => c.id === shareTargetUser.classId)?.className || shareTargetUser.classId || 'Class 4'}
+          registerNumber={dirByUid.get(shareTargetUser.uid)?.registerNumber}
+          schoolName={dirByUid.get(shareTargetUser.uid)?.schoolName}
+          username={dirByUid.get(shareTargetUser.uid)?.username}
           sessionPassword={sessionPasswords[shareTargetUser.uid]}
+          isAdmin={isAdmin}
           onClose={() => setShareTargetUser(null)}
+        />
+      )}
+
+      {/* Change Password Modal (Admin Only) */}
+      {passwordTargetUser && (
+        <ChangePasswordModal
+          studentName={passwordTargetUser.name}
+          registerNumber={dirByUid.get(passwordTargetUser.uid)?.registerNumber}
+          username={dirByUid.get(passwordTargetUser.uid)?.username}
+          email={passwordTargetUser.email}
+          knownCurrentPassword={sessionPasswords[passwordTargetUser.uid]}
+          onClose={() => setPasswordTargetUser(null)}
+          onPasswordChanged={(nextPass) =>
+            setSessionPasswords((prev) => ({ ...prev, [passwordTargetUser.uid]: nextPass }))
+          }
         />
       )}
     </div>

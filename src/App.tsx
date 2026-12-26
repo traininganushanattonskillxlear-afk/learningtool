@@ -15,6 +15,7 @@ import {
   Shield,
   TrendingUp,
   UserCircle2,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -34,6 +35,7 @@ import {
   fetchLessons,
   fetchRoleRequests,
   fetchStudentAttendance,
+  fetchStudentDirectory,
   fetchStudentProgress,
   fetchSubjects,
   fetchSyllabi,
@@ -46,6 +48,7 @@ import type {
   ClassLevel,
   Lesson,
   RoleRequest,
+  StudentDirectoryEntry,
   StudentProgress,
   Subject,
   Syllabus,
@@ -92,6 +95,8 @@ function WorkspaceApp() {
   const [allAttendance, setAllAttendance] = useState<AttendanceRecord[]>([]);
   const [attendanceSynced, setAttendanceSynced] = useState(true);
   const [roleRequests, setRoleRequests] = useState<RoleRequest[]>([]);
+  const [studentDirectory, setStudentDirectory] = useState<StudentDirectoryEntry[]>([]);
+  const [studentDirectorySynced, setStudentDirectorySynced] = useState(true);
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [loadingData, setLoadingData] = useState(false);
@@ -180,7 +185,7 @@ function WorkspaceApp() {
       setMyProgress(mine);
 
       if (effectiveStaff) {
-        const [syl, top, usr, allProg, logs, attRes, reqRes] = await Promise.all([
+        const [syl, top, usr, allProg, logs, attRes, reqRes, dirRes] = await Promise.all([
           fetchSyllabi().catch(() => []),
           fetchTopics(true).catch(() => []),
           fetchAllUsers().catch(() => []),
@@ -188,6 +193,7 @@ function WorkspaceApp() {
           effectiveAdmin ? fetchAuditLogs().catch(() => []) : Promise.resolve([]),
           fetchAllAttendance().catch(() => ({ records: [], synced: false })),
           fetchRoleRequests().catch(() => ({ requests: [], synced: false })),
+          fetchStudentDirectory().catch(() => ({ entries: [], synced: false })),
         ]);
         setSyllabi(syl);
         setTopics(top);
@@ -198,6 +204,8 @@ function WorkspaceApp() {
         setAttendanceSynced(attRes.synced);
         setMyAttendance(attRes.records.filter((r) => r.studentId === firebaseUser.uid));
         setRoleRequests(reqRes.requests);
+        setStudentDirectory(dirRes.entries);
+        setStudentDirectorySynced(dirRes.synced);
       } else {
         const attRes = await fetchStudentAttendance(firebaseUser.uid).catch(() => ({
           records: [],
@@ -211,6 +219,7 @@ function WorkspaceApp() {
         setMyAttendance(attRes.records);
         setAttendanceSynced(attRes.synced);
         setRoleRequests([]);
+        setStudentDirectory([]);
         setAuditLogs([]);
       }
     } finally {
@@ -273,6 +282,7 @@ function WorkspaceApp() {
     { key: 'daily_content', label: 'Day-Wise Content', icon: CalendarDays },
     { key: 'syllabus', label: 'Syllabus Upload', icon: FileUp },
     { key: 'classes_subjects', label: 'Classes & Subjects', icon: GraduationCap },
+    { key: 'student_register', label: 'Student Register', icon: UserPlus },
     { key: 'attendance', label: 'Attendance', icon: CalendarCheck2 },
     { key: 'users_reports', label: 'Users & Reports', icon: Users },
     ...(isAdmin ? [{ key: 'audit_logs' as AdminNavKey, label: 'Audit Logs', icon: Shield }] : []),
@@ -517,6 +527,8 @@ function WorkspaceApp() {
               topics={topics}
               lessons={lessons}
               users={users}
+              studentDirectory={studentDirectory}
+              studentDirectorySynced={studentDirectorySynced}
               allProgress={allProgress}
               attendanceRecords={allAttendance}
               attendanceSynced={attendanceSynced}

@@ -1,19 +1,20 @@
 import { CalendarCheck2, CheckCircle2, Download, Loader2 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { mergeClassesWithDefaults } from '../../lib/classOptions.ts';
 import { saveAttendanceBatch } from '../../lib/curriculumService.ts';
 import type {
   AttendanceRecord,
   AttendanceStatus,
   ClassLevel,
-  Lesson,
+  StudentDirectoryEntry,
   UserProfile,
 } from '../../types/curriculum.ts';
 
 interface AttendancePanelProps {
   actor: UserProfile;
   classes: ClassLevel[];
-  lessons: Lesson[];
   students: UserProfile[];
+  studentDirectory?: StudentDirectoryEntry[];
   attendanceRecords: AttendanceRecord[];
   attendanceSynced: boolean;
   onRefresh: () => Promise<void>;
@@ -42,36 +43,41 @@ function escapeCsvCell(value: unknown): string {
 export function AttendancePanel({
   actor,
   classes,
-  lessons,
   students,
+  studentDirectory = [],
   attendanceRecords,
   attendanceSynced,
   onRefresh,
 }: AttendancePanelProps) {
+  const allClasses = useMemo(() => mergeClassesWithDefaults(classes), [classes]);
   const [selectedDate, setSelectedDate] = useState(todayIso);
-  const [selectedClassId, setSelectedClassId] = useState(classes[0]?.id || 'all');
-  const [selectedLessonId, setSelectedLessonId] = useState('');
+  const [selectedClassId, setSelectedClassId] = useState('all');
   const [draftStatus, setDraftStatus] = useState<Record<string, AttendanceStatus>>({});
   const [draftNotes, setDraftNotes] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const dirByUid = useMemo(() => {
+    const map = new Map<string, StudentDirectoryEntry>();
+    for (const d of studentDirectory) map.set(d.uid, d);
+    return map;
+  }, [studentDirectory]);
+
   const visibleStudents = useMemo(() => {
     const filtered =
       selectedClassId === 'all'
         ? students
         : students.filter((s) => (s.classId || 'class_4') === selectedClassId);
-    return filtered.sort((a, b) => a.name.localeCompare(b.name));
-  }, [students, selectedClassId]);
-
-  const classLessons = useMemo(
-    () =>
-      lessons
-        .filter((l) => (selectedClassId === 'all' ? true : l.classId === selectedClassId))
-        .sort((a, b) => a.dayNumber - b.dayNumber),
-    [lessons, selectedClassId]
-  );
+    return filtered.sort((a, b) => {
+      const ra = dirByUid.get(a.uid)?.registerNumber || '';
+      const rb = dirByUid.get(b.uid)?.registerNumber || '';
+      if (ra && rb) return ra.localeCompare(rb, undefined, { numeric: true });
+      if (ra) return -1;
+      if (rb) return 1;
+      return a.name.localeCompare(b.name);
+    });
+  }, [students, selectedClassId, dirByUid]);
 
   useEffect(() => {
     const nextStatus: Record<string, AttendanceStatus> = {};
@@ -106,7 +112,6 @@ export function AttendancePanel({
         studentId: s.uid,
         studentName: s.name,
         classId: s.classId || (selectedClassId === 'all' ? 'class_4' : selectedClassId),
-        ...(selectedLessonId ? { lessonId: selectedLessonId } : {}),
         date: selectedDate,
         status: draftStatus[s.uid] || 'present',
         note: (draftNotes[s.uid] || '').trim(),
@@ -118,8 +123,8 @@ export function AttendancePanel({
       await onRefresh();
       setNotice(
         res.synced
-          ? `Saved attendance for ${res.savedCount} student${res.savedCount === 1 ? '' : 's'} on ${selectedDate} (cloud synced).`
-          : `Saved attendance for ${res.savedCount} student${res.savedCount === 1 ? '' : 's'} on ${selectedDate} locally. Deploy updated firestore.rules to sync attendance across all devices.`
+          ? `Saved date-wise attendance for ${res.savedCount} student${res.savedCount === 1 ? '' : 's'} on ${selectedDate} (cloud synced).`
+          : `Saved date-wise attendance for ${res.savedCount} student${res.savedCount === 1 ? '' : 's'} on ${selectedDate} locally. Deploy updated firestore.rules to sync across all devices.`
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not save attendance.');
@@ -129,17 +134,22 @@ export function AttendancePanel({
   };
 
   const handleExportCsv = () => {
-    const headers = ['Date', 'Student Name', 'Class', 'Status', 'Note', 'Marked By'];
+    const headers = ['Date', 'Reg. No.', 'Student Name', 'School Name', 'Class', 'Status', 'Note', 'Marked By'];
     const rows = attendanceRecords
       .filter((r) => (selectedClassId === 'all' ? true : r.classId === selectedClassId))
-      .map((r) => [
-        r.date,
-        r.studentName,
-        classes.find((c) => c.id === r.classId)?.className || r.classId,
-        r.status,
-        r.note || '',
-        r.markedByName,
-      ]);
+      .map((r) => {
+        const dir = dirByUid.get(r.studentId);
+        return [
+          r.date,
+          dir?.registerNumber || '',
+          r.studentName,
+          dir?.schoolName || '',
+          allClasses.find((c) => c.id === r.classId)?.className || r.classId,
+          r.status,
+          r.note || '',
+          r.markedByName,
+        ];
+      });
     const csv = [headers, ...rows].map((row) => row.map(escapeCsvCell).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -183,78 +193,93 @@ export function AttendancePanel({
         </div>
       )}
 
-      {/* Controls */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-end justify-between gap-4">
-        <div className="flex flex-wrap items-end gap-3">
-          <div>
-            <label className="block text-xs text-slate-500 mb-1">Session Date</label>
-            <input
-              type="date"
-              value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
-              className="px-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-[#F8FAFC]"
-            />
+      {/* Controls — Date-wise & Class-wise only */}
+      <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div className="flex flex-wrap items-end gap-3">
+            <div>
+              <label className="block text-xs text-slate-500 mb-1">Attendance Date</label>
+              <input
+                type="date"
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
+                className="px-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-[#F8FAFC]"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-500 mb-1">Class</label>
+              <select
+                value={selectedClassId}
+                onChange={(e) => setSelectedClassId(e.target.value)}
+                className="px-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-[#F8FAFC]"
+              >
+                <option value="all">All Classes (4–9)</option>
+                {allClasses.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.className}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
-          <div>
-            <label className="block text-xs text-slate-500 mb-1">Class</label>
-            <select
-              value={selectedClassId}
-              onChange={(e) => setSelectedClassId(e.target.value)}
-              className="px-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-[#F8FAFC]"
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => handleMarkAll('present')}
+              disabled={visibleStudents.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-emerald-300 text-emerald-800 bg-emerald-50 rounded-lg hover:bg-emerald-100 cursor-pointer disabled:opacity-50"
             >
-              <option value="all">All Classes</option>
-              {classes.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.className}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-xs text-slate-500 mb-1">Lesson (Optional)</label>
-            <select
-              value={selectedLessonId}
-              onChange={(e) => setSelectedLessonId(e.target.value)}
-              className="px-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-[#F8FAFC] max-w-[220px]"
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              Mark All Present
+            </button>
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              disabled={attendanceRecords.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-200 text-[#0B1B4A] bg-white rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-50"
             >
-              <option value="">General Session</option>
-              {classLessons.map((l) => (
-                <option key={l.id} value={l.id}>
-                  Day {l.dayNumber}: {l.title}
-                </option>
-              ))}
-            </select>
+              <Download className="w-3.5 h-3.5" />
+              Export CSV
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSave()}
+              disabled={saving || visibleStudents.length === 0}
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold bg-[#0B1B4A] text-white rounded-lg hover:bg-[#132866] cursor-pointer disabled:opacity-50"
+            >
+              {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CalendarCheck2 className="w-3.5 h-3.5" />}
+              {saving ? 'Saving...' : 'Save Attendance'}
+            </button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
           <button
             type="button"
-            onClick={() => handleMarkAll('present')}
-            disabled={visibleStudents.length === 0}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-emerald-300 text-emerald-800 bg-emerald-50 rounded-lg hover:bg-emerald-100 cursor-pointer disabled:opacity-50"
+            onClick={() => setSelectedClassId('all')}
+            className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border cursor-pointer transition-colors ${
+              selectedClassId === 'all'
+                ? 'bg-[#0B1B4A] text-white border-[#0B1B4A]'
+                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+            }`}
           >
-            <CheckCircle2 className="w-3.5 h-3.5" />
-            Mark All Present
+            All Classes
           </button>
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            disabled={attendanceRecords.length === 0}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-200 text-[#0B1B4A] bg-white rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-50"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Export CSV
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleSave()}
-            disabled={saving || visibleStudents.length === 0}
-            className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold bg-[#0B1B4A] text-white rounded-lg hover:bg-[#132866] cursor-pointer disabled:opacity-50"
-          >
-            {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CalendarCheck2 className="w-3.5 h-3.5" />}
-            {saving ? 'Saving...' : 'Save Attendance'}
-          </button>
+          {allClasses.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => setSelectedClassId(c.id)}
+              className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border cursor-pointer transition-colors ${
+                selectedClassId === c.id
+                  ? 'bg-[#00A8E8] text-[#06102E] border-[#00A8E8]'
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              {c.className}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -278,24 +303,25 @@ export function AttendancePanel({
         </div>
       </div>
 
-      {/* Roll Call Table */}
+      {/* Date-wise Roll Call Table */}
       <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
           <h2 className="font-display text-lg font-bold text-[#0B1B4A]">
-            Daily Attendance ({visibleStudents.length} student{visibleStudents.length === 1 ? '' : 's'})
+            Date-Wise Attendance ({visibleStudents.length} student{visibleStudents.length === 1 ? '' : 's'})
           </h2>
           <span className="font-mono text-xs text-slate-500 tabular-nums">{selectedDate}</span>
         </div>
         {visibleStudents.length === 0 ? (
           <div className="p-10 text-center text-sm text-slate-500">
-            No students registered in this class yet. Students can register from the login page.
+            No students registered in this class yet. Add students in <strong>Student Register</strong> first.
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm text-left">
               <thead className="bg-[#F8FAFC] text-xs text-slate-500 border-b border-slate-200">
                 <tr>
-                  <th className="px-6 py-3 font-medium">Student</th>
+                  <th className="px-5 py-3 font-medium">Reg. No.</th>
+                  <th className="px-4 py-3 font-medium">Student &amp; School</th>
                   <th className="px-4 py-3 font-medium">Class</th>
                   <th className="px-4 py-3 font-medium">Overall Rate</th>
                   <th className="px-4 py-3 font-medium">Status</th>
@@ -304,16 +330,22 @@ export function AttendancePanel({
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {visibleStudents.map((s) => {
+                  const dir = dirByUid.get(s.uid);
                   const rate = studentRate(s.uid);
                   const currentStatus = draftStatus[s.uid] || 'present';
                   return (
                     <tr key={s.uid} className="hover:bg-slate-50">
-                      <td className="px-6 py-3">
+                      <td className="px-5 py-3 font-mono text-xs font-bold text-[#0284C7] whitespace-nowrap">
+                        {dir?.registerNumber || '—'}
+                      </td>
+                      <td className="px-4 py-3">
                         <div className="font-medium text-[#0B1B4A]">{s.name}</div>
-                        <div className="text-xs text-slate-500">{s.email}</div>
+                        <div className="text-xs text-slate-500">
+                          {dir?.schoolName || dir?.username || s.email}
+                        </div>
                       </td>
                       <td className="px-4 py-3 text-xs text-slate-600">
-                        {classes.find((c) => c.id === s.classId)?.className || 'Class 4'}
+                        {allClasses.find((c) => c.id === s.classId)?.className || 'Class 4'}
                       </td>
                       <td className="px-4 py-3 font-mono text-xs tabular-nums">
                         {rate ? `${rate.pct}% (${rate.total})` : '—'}

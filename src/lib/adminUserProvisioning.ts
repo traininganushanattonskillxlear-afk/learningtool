@@ -4,7 +4,9 @@ import {
   getAuth,
   sendEmailVerification,
   sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signOut,
+  updatePassword,
   updateProfile,
   type Auth,
 } from 'firebase/auth';
@@ -20,6 +22,7 @@ import { adminUpdateUser } from './curriculumService.ts';
 import { auth as primaryAuth } from './firebase.ts';
 
 const SECONDARY_APP_NAME = 'skillx_account_provisioner';
+export const STUDENT_LOGIN_DOMAIN = 'skillxjunior.in';
 
 function getSecondaryFirebase(): { app: FirebaseApp; auth: Auth; db: Firestore } {
   const existing = getApps().find((a) => a.name === SECONDARY_APP_NAME);
@@ -31,38 +34,51 @@ function getSecondaryFirebase(): { app: FirebaseApp; auth: Auth; db: Firestore }
   };
 }
 
+const EASY_WORDS = [
+  'Star',
+  'Sun',
+  'Sky',
+  'Moon',
+  'Blue',
+  'Gold',
+  'Code',
+  'Spark',
+  'Glow',
+  'Learn',
+  'Brain',
+  'Smart',
+  'Nova',
+  'Wave',
+  'Leaf',
+  'Peak',
+];
+
+/**
+ * Generates an easy-to-remember password for students (e.g., Star@428).
+ */
 export function generateSecurePassword(): string {
-  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
-  const lower = 'abcdefghijkmnopqrstuvwxyz';
-  const digits = '23456789';
-  const symbols = '@#$%';
-  const all = upper + lower + digits;
-
-  const bytes = new Uint32Array(10);
+  const bytes = new Uint32Array(4);
   crypto.getRandomValues(bytes);
+  const word = EASY_WORDS[bytes[0] % EASY_WORDS.length];
+  const digits = String(100 + (bytes[1] % 900));
+  return `${word}@${digits}`;
+}
 
-  const pick = (pool: string, n: number) => pool[n % pool.length];
-  const chars = [
-    'S',
-    'x',
-    pick(symbols, bytes[0]),
-    pick(digits, bytes[1]),
-    pick(digits, bytes[2]),
-    pick(digits, bytes[3]),
-    pick(upper, bytes[4]),
-    pick(lower, bytes[5]),
-    pick(all, bytes[6]),
-    pick(digits, bytes[7]),
-  ];
-  return chars.join('');
+export function usernameToAuthEmail(usernameOrEmail: string, domain = STUDENT_LOGIN_DOMAIN): string {
+  const trimmed = usernameOrEmail.trim().toLowerCase();
+  if (!trimmed) return '';
+  if (trimmed.includes('@')) return trimmed;
+  const cleanDomain = domain.trim().toLowerCase().replace(/^@+/, '') || STUDENT_LOGIN_DOMAIN;
+  const cleanLocal = trimmed.replace(/[^a-z0-9._-]/g, '');
+  return `${cleanLocal}@${cleanDomain}`;
 }
 
 export function suggestStudentEmail(name: string, className: string, domain: string): string {
-  const cleanDomain = (domain || 'skillxjunior.in')
+  const cleanDomain = (domain || STUDENT_LOGIN_DOMAIN)
     .trim()
     .toLowerCase()
     .replace(/^@+/, '')
-    .replace(/[^a-z0-9.-]/g, '') || 'skillxjunior.in';
+    .replace(/[^a-z0-9.-]/g, '') || STUDENT_LOGIN_DOMAIN;
 
   const slug = name
     .trim()
@@ -87,11 +103,14 @@ export function mapProvisionAuthError(err: unknown): string {
   const code = (err as { code?: string } | null)?.code || '';
   switch (code) {
     case 'auth/email-already-in-use':
-      return 'Email already registered. Use a unique email address.';
+      return 'Username / email is already registered.';
     case 'auth/invalid-email':
-      return 'Invalid email format.';
+      return 'Invalid username or email format.';
     case 'auth/weak-password':
       return 'Password must be at least 6 characters.';
+    case 'auth/wrong-password':
+    case 'auth/invalid-credential':
+      return 'Current password is incorrect.';
     case 'auth/operation-not-allowed':
       return 'Enable Email/Password sign-in in Firebase Console → Authentication → Sign-in method.';
     case 'auth/too-many-requests':
@@ -99,7 +118,7 @@ export function mapProvisionAuthError(err: unknown): string {
     case 'auth/network-request-failed':
       return 'Network error. Check internet connection and retry.';
     default:
-      return err instanceof Error ? err.message : 'Could not create account.';
+      return err instanceof Error ? err.message : 'Could not complete account request.';
   }
 }
 
@@ -120,6 +139,9 @@ export interface ProvisionAccountResult {
   password: string;
   classId: string;
   role: 'student' | 'teacher';
+  registerNumber?: string;
+  schoolName?: string;
+  username?: string;
   rolePromoted?: boolean;
   verificationSent?: boolean;
   error?: string;
@@ -133,7 +155,7 @@ export async function createAccountByAdmin(
   input: ProvisionAccountInput
 ): Promise<ProvisionAccountResult> {
   const name = input.name.trim().slice(0, 120);
-  const email = input.email.trim().toLowerCase().slice(0, 200);
+  const email = usernameToAuthEmail(input.email).slice(0, 200);
   const password = input.password;
   const classId = (input.classId || 'class_4').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'class_4';
   const role: 'student' | 'teacher' = input.role === 'teacher' ? 'teacher' : 'student';
@@ -142,7 +164,7 @@ export async function createAccountByAdmin(
     return { success: false, name, email, password, classId, role, error: 'Student name is required.' };
   }
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    return { success: false, name, email, password, classId, role, error: 'Enter a valid email address.' };
+    return { success: false, name, email, password, classId, role, error: 'Enter a valid username or email.' };
   }
   if (password.length < 6) {
     return { success: false, name, email, password, classId, role, error: 'Password must be at least 6 characters.' };
@@ -159,7 +181,7 @@ export async function createAccountByAdmin(
 
     await updateProfile(cred.user, { displayName: name }).catch(() => undefined);
 
-    // Create profile while signed in as the new user (satisfies firestore.rules users/{uid} create policy)
+    // Strictly uses original 8 allowed keys so account creation always succeeds on existing rules
     await setDoc(doc(secondaryDb, 'users', createdUid), {
       uid: createdUid,
       name,
@@ -181,7 +203,6 @@ export async function createAccountByAdmin(
 
     await signOut(secondaryAuth).catch(() => undefined);
 
-    // If an admin requested a teacher account, promote using the primary Admin session
     if (role === 'teacher') {
       try {
         await adminUpdateUser(createdUid, { role: 'teacher' });
@@ -217,18 +238,46 @@ export async function createAccountByAdmin(
   }
 }
 
+/**
+ * Changes a student's real Firebase Auth password from the Admin Panel using the secondary app
+ * so the currently signed-in Admin is never logged out.
+ */
+export async function changeUserPasswordByAdmin(params: {
+  email: string;
+  currentPassword: string;
+  newPassword: string;
+}): Promise<void> {
+  const email = usernameToAuthEmail(params.email);
+  if (!email) throw new Error('Student username/email is missing.');
+  if (!params.currentPassword) throw new Error('Enter the student’s current password.');
+  if (params.newPassword.length < 6) throw new Error('New password must be at least 6 characters.');
+
+  const { auth: secondaryAuth } = getSecondaryFirebase();
+  try {
+    const cred = await signInWithEmailAndPassword(secondaryAuth, email, params.currentPassword);
+    await updatePassword(cred.user, params.newPassword);
+  } catch (err) {
+    throw new Error(mapProvisionAuthError(err));
+  } finally {
+    await signOut(secondaryAuth).catch(() => undefined);
+  }
+}
+
 export async function sendPasswordResetToUser(email: string): Promise<void> {
-  await sendPasswordResetEmail(primaryAuth, email.trim());
+  await sendPasswordResetEmail(primaryAuth, usernameToAuthEmail(email));
 }
 
 export function getAppLoginUrl(): string {
-  if (typeof window === 'undefined') return 'https://lessonplantool.vercel.app';
+  if (typeof window === 'undefined') return 'https://lessonplantool.vercel.app/#top';
   return `${window.location.origin}/#top`;
 }
 
 export function buildCredentialsShareMessage(params: {
   name: string;
   email: string;
+  username?: string;
+  registerNumber?: string;
+  schoolName?: string;
   password?: string;
   className: string;
   role: string;
@@ -240,19 +289,23 @@ export function buildCredentialsShareMessage(params: {
     `Hello ${params.name},`,
     '',
     `Your NATTON SkillX Junior (${roleLabel}) account is ready!`,
-    `Class: ${params.className}`,
-    `Login Link: ${url}`,
-    `Username (Email): ${params.email}`,
   ];
+  if (params.registerNumber) lines.push(`Register No: ${params.registerNumber}`);
+  if (params.schoolName) lines.push(`School: ${params.schoolName}`);
+  lines.push(`Class: ${params.className}`);
+  lines.push(`Login Link: ${url}`);
+  lines.push(`Username: ${params.username || params.email}`);
   if (params.password) {
     lines.push(`Password: ${params.password}`);
   } else {
-    lines.push(`Password: Use the password shared with you or click "Forgot password?" on the Sign In screen.`);
+    lines.push(`Password: Ask your Admin/Teacher if you need a password update.`);
   }
   lines.push('');
-  lines.push('Click "Start Learning" → Sign In and enter your username (email) and password.');
-  if (params.role === 'teacher') {
-    lines.push('Note: Please verify your email inbox once to activate Teacher Panel access.');
+  if (params.role === 'student') {
+    lines.push('Click "Student Login" on the home page and enter your Username and Password.');
+  } else {
+    lines.push('Click "Start Learning" → Admin / Staff Login and enter your email and password.');
+    lines.push('Note: Verify your email inbox once to activate Teacher Panel access.');
   }
   return lines.join('\n');
 }

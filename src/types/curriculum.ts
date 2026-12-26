@@ -365,6 +365,19 @@ export interface RoleRequest {
   updatedAt?: unknown;
 }
 
+export interface StudentDirectoryEntry {
+  uid: string;
+  registerNumber: string;
+  name: string;
+  schoolName: string;
+  classId: string;
+  username: string;
+  email: string;
+  createdBy?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export interface SyllabusAnalysisResult {
   academicYear: string;
   className: string;

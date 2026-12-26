@@ -10,6 +10,7 @@ import {
   type User,
 } from 'firebase/auth';
 import React, { createContext, useContext, useEffect, useState } from 'react';
+import { usernameToAuthEmail } from '../lib/adminUserProvisioning.ts';
 import { submitRoleRequest, upsertUserProfile } from '../lib/curriculumService.ts';
 import { auth, googleProvider, isBootstrapSuperAdminEmail } from '../lib/firebase.ts';
 import type { UserProfile } from '../types/curriculum.ts';
@@ -48,7 +49,7 @@ function mapFirebaseAuthError(err: unknown): string {
     case 'auth/invalid-credential':
     case 'auth/wrong-password':
     case 'auth/user-not-found':
-      return 'Incorrect email or password. Please check and try again.';
+      return 'Incorrect username/email or password. Please check and try again.';
     case 'auth/email-already-in-use':
       return 'An account with this email already exists. Try signing in instead.';
     case 'auth/weak-password':
@@ -180,14 +181,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signInWithEmail = async (email: string, password: string) => {
     setAuthError(null);
-    const trimmedEmail = email.trim();
-    if (!trimmedEmail || !password) {
-      const msg = 'Please enter both your email address and password.';
+    const resolvedEmail = usernameToAuthEmail(email);
+    if (!resolvedEmail || !password) {
+      const msg = 'Please enter both your username (or email) and password.';
       setAuthError(msg);
       throw new Error(msg);
     }
     try {
-      await signInWithEmailAndPassword(auth, trimmedEmail, password);
+      await signInWithEmailAndPassword(auth, resolvedEmail, password);
     } catch (err) {
       const msg = mapFirebaseAuthError(err) || 'Sign-in failed.';
       setAuthError(msg);

@@ -74,7 +74,7 @@ export function LandingPage({
 }: LandingPageProps) {
   const [previewGrade, setPreviewGrade] = useState<'class4' | 'class9'>('class4');
   const [loginOpen, setLoginOpen] = useState(false);
-  const [authTab, setAuthTab] = useState<'signin' | 'signup'>('signin');
+  const [authTab, setAuthTab] = useState<'student' | 'signin' | 'signup'>('signin');
   const [accountType, setAccountType] = useState<'student' | 'teacher'>('student');
   const [selectedClassId, setSelectedClassId] = useState<string>('class_4');
   const [fullName, setFullName] = useState('');
@@ -85,9 +85,10 @@ export function LandingPage({
   const [localError, setLocalError] = useState<string | null>(null);
   const [localNotice, setLocalNotice] = useState<string | null>(null);
 
-  const openLoginModal = () => {
+  const openLoginModal = (tab: 'student' | 'signin' | 'signup' = 'signin') => {
     setLocalError(null);
     setLocalNotice(null);
+    setAuthTab(tab);
     onClearAuthError?.();
     setLoginOpen(true);
   };
@@ -98,7 +99,7 @@ export function LandingPage({
     setLocalNotice(null);
     setSubmitting(true);
     try {
-      if (authTab === 'signin') {
+      if (authTab === 'signin' || authTab === 'student') {
         await onSignInEmail(email, password);
       } else {
         await onSignUpEmail(email, password, fullName, {
@@ -169,7 +170,7 @@ export function LandingPage({
           </nav>
 
           <button
-            onClick={openLoginModal}
+            onClick={() => openLoginModal('signin')}
             className="px-5 py-2.5 bg-[#0B1B4A] text-white text-sm font-semibold rounded-lg hover:bg-[#132866] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             Start Learning
@@ -203,13 +204,19 @@ export function LandingPage({
                 From real-world stories to concepts, examples, activities and assignments — learn every day with a structured AI-powered curriculum built strictly from your uploaded syllabus.
               </p>
 
-              <div className="flex flex-wrap items-center gap-4">
+              <div className="flex flex-wrap items-center gap-3">
                 <button
-                  onClick={openLoginModal}
+                  onClick={() => openLoginModal('student')}
+                  className="inline-flex items-center gap-2 px-6 py-3 bg-[#00A8E8] text-[#06102E] text-sm font-bold rounded-lg hover:bg-sky-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Student Login
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+                <button
+                  onClick={() => openLoginModal('signin')}
                   className="inline-flex items-center gap-2 px-6 py-3 bg-[#0B1B4A] text-white text-sm font-semibold rounded-lg hover:bg-[#132866] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  Start Learning
-                  <ArrowRight className="w-4 h-4" />
+                  Admin / Staff Login
                 </button>
                 <a
                   href="#lesson-flow"
@@ -469,7 +476,7 @@ export function LandingPage({
                 Upload the official school syllabus, review every extracted chapter and day count, generate content on demand, refine individual sections, track version history, run an 8-point quality check, and publish when ready.
               </p>
               <button
-                onClick={openLoginModal}
+                onClick={() => openLoginModal('signin')}
                 className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#0B1B4A] text-white text-sm font-medium rounded-lg hover:bg-[#132866] transition-colors cursor-pointer"
               >
                 Open Learning Platform
@@ -533,16 +540,20 @@ export function LandingPage({
                     className="h-16 sm:h-20 w-auto object-contain mb-3"
                   />
                   <h2 className="font-display text-2xl font-bold text-[#0B1B4A]">
-                    {authTab === 'signin'
-                      ? 'Sign In to Learn'
-                      : accountType === 'teacher'
-                        ? 'Create Teacher Account'
-                        : 'Create Student Account'}
+                    {authTab === 'student'
+                      ? 'Student Login'
+                      : authTab === 'signin'
+                        ? 'Admin / Staff Login'
+                        : accountType === 'teacher'
+                          ? 'Create Teacher Account'
+                          : 'Create Student Account'}
                   </h2>
                   <p className="text-xs text-slate-500 mt-1">
-                    {authTab === 'signin'
-                      ? 'Students, teachers & admins sign in here with your email & password or Google.'
-                      : 'Access your synced Classes 4–9 lessons, PPTs & assignments on any device.'}
+                    {authTab === 'student'
+                      ? 'Enter the Username (e.g., na001) and Password given by your teacher or admin.'
+                      : authTab === 'signin'
+                        ? 'Teachers & admins sign in here with your email & password or Google.'
+                        : 'Access your synced Classes 4–9 lessons, PPTs & assignments on any device.'}
                   </p>
                 </div>
                 <button
@@ -554,7 +565,21 @@ export function LandingPage({
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-1 p-1 bg-[#EEF4FB] rounded-lg text-xs font-semibold">
+              <div className="grid grid-cols-3 gap-1 p-1 bg-[#EEF4FB] rounded-lg text-[11px] font-semibold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthTab('student');
+                    setLocalError(null);
+                    setLocalNotice(null);
+                    onClearAuthError?.();
+                  }}
+                  className={`py-2 rounded-md transition-colors cursor-pointer ${
+                    authTab === 'student' ? 'bg-[#00A8E8] text-[#06102E]' : 'text-[#0B1B4A]/70 hover:text-[#0B1B4A]'
+                  }`}
+                >
+                  Student Login
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -567,7 +592,7 @@ export function LandingPage({
                     authTab === 'signin' ? 'bg-[#0B1B4A] text-white' : 'text-[#0B1B4A]/70 hover:text-[#0B1B4A]'
                   }`}
                 >
-                  Sign In
+                  Admin / Staff
                 </button>
                 <button
                   type="button"
@@ -581,7 +606,7 @@ export function LandingPage({
                     authTab === 'signup' ? 'bg-[#0B1B4A] text-white' : 'text-[#0B1B4A]/70 hover:text-[#0B1B4A]'
                   }`}
                 >
-                  Create Account
+                  Register
                 </button>
               </div>
 
@@ -671,16 +696,16 @@ export function LandingPage({
 
                 <div>
                   <label className="block text-xs font-semibold text-[#0B1B4A] mb-1.5">
-                    Username / Email
+                    {authTab === 'student' ? 'Username / Register No.' : 'Username / Email'}
                   </label>
                   <div className="relative">
                     <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
-                      type="email"
+                      type={authTab === 'signup' ? 'email' : 'text'}
                       required
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      placeholder="you@example.com"
+                      placeholder={authTab === 'student' ? 'e.g., na001' : 'you@example.com'}
                       autoComplete="username"
                       className="w-full pl-9 pr-3.5 py-2.5 text-sm bg-[#F8FAFC] border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]/30 focus:border-[#00A8E8]"
                     />
@@ -723,33 +748,51 @@ export function LandingPage({
                   </div>
                 </div>
 
+                {authTab === 'student' && (
+                  <p className="text-[11px] text-slate-500">
+                    Forgot your password? Ask your Admin or Teacher — only Admins can change student passwords.
+                  </p>
+                )}
+
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 bg-[#0B1B4A] text-white text-sm font-semibold rounded-lg hover:bg-[#132866] transition-colors cursor-pointer disabled:opacity-60"
+                  className={`w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 text-sm font-semibold rounded-lg transition-colors cursor-pointer disabled:opacity-60 ${
+                    authTab === 'student'
+                      ? 'bg-[#00A8E8] text-[#06102E] hover:bg-sky-300'
+                      : 'bg-[#0B1B4A] text-white hover:bg-[#132866]'
+                  }`}
                 >
                   {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
-                  {authTab === 'signin' ? 'Sign In' : 'Create Account'}
+                  {authTab === 'student'
+                    ? 'Student Sign In'
+                    : authTab === 'signin'
+                      ? 'Sign In'
+                      : 'Create Account'}
                 </button>
               </form>
 
-              <div className="relative flex items-center py-1">
-                <div className="flex-1 border-t border-slate-200" />
-                <span className="px-3 text-xs text-slate-400">or</span>
-                <div className="flex-1 border-t border-slate-200" />
-              </div>
+              {authTab !== 'student' && (
+                <>
+                  <div className="relative flex items-center py-1">
+                    <div className="flex-1 border-t border-slate-200" />
+                    <span className="px-3 text-xs text-slate-400">or</span>
+                    <div className="flex-1 border-t border-slate-200" />
+                  </div>
 
-              <button
-                type="button"
-                onClick={() => void onSignInGoogle()}
-                disabled={submitting}
-                className="w-full inline-flex items-center justify-center gap-2.5 py-2.5 px-4 bg-white border border-slate-300 text-[#0B1B4A] text-sm font-semibold rounded-lg hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-60"
-              >
-                <span className="w-5 h-5 rounded-full bg-[#0284C7] text-white text-xs font-bold flex items-center justify-center">
-                  G
-                </span>
-                Continue with Google
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => void onSignInGoogle()}
+                    disabled={submitting}
+                    className="w-full inline-flex items-center justify-center gap-2.5 py-2.5 px-4 bg-white border border-slate-300 text-[#0B1B4A] text-sm font-semibold rounded-lg hover:bg-slate-50 transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    <span className="w-5 h-5 rounded-full bg-[#0284C7] text-white text-xs font-bold flex items-center justify-center">
+                      G
+                    </span>
+                    Continue with Google
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>

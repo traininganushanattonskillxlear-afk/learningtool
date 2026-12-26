@@ -336,6 +336,24 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["studentId", "studentName", "classId", "date", "status", "markedBy", "markedByName", "updatedAt"]
+    },
+    "StudentDirectory": {
+      "title": "Student Directory",
+      "description": "Registered student metadata including auto-generated register number (na001+), school name, and username.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "registerNumber": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "schoolName": { "type": "string", "maxLength": 160 },
+        "classId": { "type": "string", "maxLength": 64 },
+        "username": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "registerNumber", "name", "schoolName", "classId", "username", "email", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -406,6 +424,10 @@
     "/attendance/{recordId}": {
       "schema": { "$ref": "#/entities/AttendanceRecord" },
       "description": "Daily per-student attendance records managed by teachers and admins."
+    },
+    "/student_directory/{userId}": {
+      "schema": { "$ref": "#/entities/StudentDirectory" },
+      "description": "Student register directory with auto-generated register numbers (na001+), school names, and usernames."
     }
   }
 }

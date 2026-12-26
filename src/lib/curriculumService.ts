@@ -25,6 +25,7 @@ import type {
   LessonVersion,
   PptContent,
   RoleRequest,
+  StudentDirectoryEntry,
   StudentProgress,
   Subject,
   Syllabus,
@@ -1612,5 +1613,118 @@ export async function saveAttendanceBatch(params: {
     return { synced: true, savedCount: docsToWrite.length };
   } catch {
     return { synced: false, savedCount: docsToWrite.length };
+  }
+}
+
+// ------------------------------------------------------------------
+// Student Directory (Register No. na001+, School Name, Username)
+// ------------------------------------------------------------------
+const LOCAL_STUDENT_DIRECTORY_KEY = 'skillx_student_directory_cache';
+
+function readLocalStudentDirectory(): StudentDirectoryEntry[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_STUDENT_DIRECTORY_KEY);
+    return raw ? (JSON.parse(raw) as StudentDirectoryEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalStudentDirectory(items: StudentDirectoryEntry[]) {
+  try {
+    localStorage.setItem(LOCAL_STUDENT_DIRECTORY_KEY, JSON.stringify(items));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function extractRegisterSequence(regNo?: string | null): number {
+  if (!regNo) return 0;
+  const match = regNo.trim().toLowerCase().match(/^na(\d+)$/);
+  return match ? parseInt(match[1], 10) || 0 : 0;
+}
+
+export function formatRegisterNumber(seq: number): string {
+  const safe = Math.max(1, Math.floor(seq));
+  return `na${String(safe).padStart(3, '0')}`;
+}
+
+export function getNextRegisterSequence(entries: StudentDirectoryEntry[]): number {
+  let maxSeq = 0;
+  for (const e of entries) {
+    const n = extractRegisterSequence(e.registerNumber);
+    if (n > maxSeq) maxSeq = n;
+  }
+  return maxSeq + 1;
+}
+
+export async function fetchStudentDirectory(): Promise<{
+  entries: StudentDirectoryEntry[];
+  synced: boolean;
+}> {
+  const local = readLocalStudentDirectory();
+  try {
+    const snap = await getDocs(query(collection(db, 'student_directory'), limit(1000)));
+    const remote = snap.docs.map((d) => ({
+      uid: d.id,
+      ...(d.data() as Omit<StudentDirectoryEntry, 'uid'>),
+    }));
+    const merged = new Map<string, StudentDirectoryEntry>();
+    for (const item of local) merged.set(item.uid, item);
+    for (const item of remote) merged.set(item.uid, item);
+    const list = Array.from(merged.values()).sort(
+      (a, b) => extractRegisterSequence(a.registerNumber) - extractRegisterSequence(b.registerNumber)
+    );
+    writeLocalStudentDirectory(list);
+    return { entries: list, synced: true };
+  } catch {
+    const list = [...local].sort(
+      (a, b) => extractRegisterSequence(a.registerNumber) - extractRegisterSequence(b.registerNumber)
+    );
+    return { entries: list, synced: false };
+  }
+}
+
+export async function saveStudentDirectoryEntry(
+  entry: Omit<StudentDirectoryEntry, 'createdAt' | 'updatedAt'>
+): Promise<{ synced: boolean }> {
+  const cleanUid = sanitizeDocId(entry.uid);
+  const cleanEntry: StudentDirectoryEntry = {
+    uid: cleanUid,
+    registerNumber: clampStr(entry.registerNumber.trim().toLowerCase(), 32),
+    name: clampStr(entry.name.trim(), 120),
+    schoolName: clampStr(entry.schoolName.trim(), 160),
+    classId: sanitizeDocId(entry.classId || 'class_4', 64),
+    username: clampStr(entry.username.trim().toLowerCase(), 64),
+    email: clampStr(entry.email.trim().toLowerCase(), 200),
+    ...(entry.createdBy ? { createdBy: sanitizeDocId(entry.createdBy, 128) } : {}),
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+
+  const local = readLocalStudentDirectory().filter((item) => item.uid !== cleanUid);
+  writeLocalStudentDirectory(
+    [...local, cleanEntry].sort(
+      (a, b) => extractRegisterSequence(a.registerNumber) - extractRegisterSequence(b.registerNumber)
+    )
+  );
+
+  try {
+    const payload: Record<string, unknown> = {
+      uid: cleanEntry.uid,
+      registerNumber: cleanEntry.registerNumber,
+      name: cleanEntry.name,
+      schoolName: cleanEntry.schoolName,
+      classId: cleanEntry.classId,
+      username: cleanEntry.username,
+      email: cleanEntry.email,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (cleanEntry.createdBy) payload.createdBy = cleanEntry.createdBy;
+    await setDoc(doc(db, 'student_directory', cleanUid), payload);
+    return { synced: true };
+  } catch {
+    return { synced: false };
   }
 }
