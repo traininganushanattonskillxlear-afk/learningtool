@@ -1620,8 +1620,9 @@ export async function saveAttendanceBatch(params: {
 // Student Directory (Register No. na001+, School Name, Username)
 // ------------------------------------------------------------------
 const LOCAL_STUDENT_DIRECTORY_KEY = 'skillx_student_directory_cache';
+const LOCAL_REG_SEQ_KEY = 'skillx_last_register_seq';
 
-function readLocalStudentDirectory(): StudentDirectoryEntry[] {
+export function readLocalStudentDirectory(): StudentDirectoryEntry[] {
   try {
     const raw = localStorage.getItem(LOCAL_STUDENT_DIRECTORY_KEY);
     return raw ? (JSON.parse(raw) as StudentDirectoryEntry[]) : [];
@@ -1638,9 +1639,32 @@ function writeLocalStudentDirectory(items: StudentDirectoryEntry[]) {
   }
 }
 
-export function extractRegisterSequence(regNo?: string | null): number {
-  if (!regNo) return 0;
-  const match = regNo.trim().toLowerCase().match(/^na(\d+)$/);
+export function readLocalRegSeqFloor(): number {
+  try {
+    const raw = localStorage.getItem(LOCAL_REG_SEQ_KEY);
+    const parsed = raw ? parseInt(raw, 10) : 0;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function recordLocalRegSeq(seq: number): void {
+  if (!Number.isFinite(seq) || seq <= 0) return;
+  try {
+    const current = readLocalRegSeqFloor();
+    if (seq > current) {
+      localStorage.setItem(LOCAL_REG_SEQ_KEY, String(Math.floor(seq)));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function extractRegisterSequence(regNoOrEmail?: string | null): number {
+  if (!regNoOrEmail) return 0;
+  const base = regNoOrEmail.trim().toLowerCase().split('@')[0] || '';
+  const match = base.match(/^na(\d+)$/);
   return match ? parseInt(match[1], 10) || 0 : 0;
 }
 
@@ -1649,11 +1673,66 @@ export function formatRegisterNumber(seq: number): string {
   return `na${String(safe).padStart(3, '0')}`;
 }
 
-export function getNextRegisterSequence(entries: StudentDirectoryEntry[]): number {
-  let maxSeq = 0;
+export function extractRegisterNumberFromUser(
+  user?: { email?: string | null } | null,
+  dir?: StudentDirectoryEntry | null
+): string | undefined {
+  if (dir?.registerNumber && dir.registerNumber.trim()) {
+    return dir.registerNumber.trim().toLowerCase();
+  }
+  const usernameSeq = extractRegisterSequence(dir?.username);
+  if (usernameSeq > 0) return formatRegisterNumber(usernameSeq);
+  const emailSeq = extractRegisterSequence(user?.email || dir?.email);
+  if (emailSeq > 0) return formatRegisterNumber(emailSeq);
+  return undefined;
+}
+
+export function collectUsedRegisterNumbers(
+  entries: StudentDirectoryEntry[],
+  users: Array<{ email?: string | null }> = []
+): Set<string> {
+  const used = new Set<string>();
+  const addIfReg = (value?: string | null) => {
+    const seq = extractRegisterSequence(value);
+    if (seq > 0) used.add(formatRegisterNumber(seq));
+  };
   for (const e of entries) {
-    const n = extractRegisterSequence(e.registerNumber);
+    addIfReg(e.registerNumber);
+    addIfReg(e.username);
+    addIfReg(e.email);
+  }
+  for (const e of readLocalStudentDirectory()) {
+    addIfReg(e.registerNumber);
+    addIfReg(e.username);
+    addIfReg(e.email);
+  }
+  for (const u of users) {
+    addIfReg(u.email);
+  }
+  return used;
+}
+
+export function getNextRegisterSequence(
+  entries: StudentDirectoryEntry[],
+  users: Array<{ email?: string | null }> = []
+): number {
+  let maxSeq = readLocalRegSeqFloor();
+  const check = (value?: string | null) => {
+    const n = extractRegisterSequence(value);
     if (n > maxSeq) maxSeq = n;
+  };
+  for (const e of entries) {
+    check(e.registerNumber);
+    check(e.username);
+    check(e.email);
+  }
+  for (const e of readLocalStudentDirectory()) {
+    check(e.registerNumber);
+    check(e.username);
+    check(e.email);
+  }
+  for (const u of users) {
+    check(u.email);
   }
   return maxSeq + 1;
 }
@@ -1676,6 +1755,9 @@ export async function fetchStudentDirectory(): Promise<{
       (a, b) => extractRegisterSequence(a.registerNumber) - extractRegisterSequence(b.registerNumber)
     );
     writeLocalStudentDirectory(list);
+    for (const item of list) {
+      recordLocalRegSeq(extractRegisterSequence(item.registerNumber || item.username || item.email));
+    }
     return { entries: list, synced: true };
   } catch {
     const list = [...local].sort(
@@ -1685,22 +1767,44 @@ export async function fetchStudentDirectory(): Promise<{
   }
 }
 
+export async function fetchMyStudentDirectoryEntry(
+  uid: string
+): Promise<StudentDirectoryEntry | null> {
+  const cleanUid = sanitizeDocId(uid);
+  if (!cleanUid) return null;
+  try {
+    const snap = await getDoc(doc(db, 'student_directory', cleanUid));
+    if (!snap.exists()) return null;
+    return {
+      uid: snap.id,
+      ...(snap.data() as Omit<StudentDirectoryEntry, 'uid'>),
+    };
+  } catch (err) {
+    console.warn('[fetchMyStudentDirectoryEntry] Could not read student directory entry:', err);
+    return null;
+  }
+}
+
 export async function saveStudentDirectoryEntry(
   entry: Omit<StudentDirectoryEntry, 'createdAt' | 'updatedAt'>
-): Promise<{ synced: boolean }> {
+): Promise<{ synced: boolean; entry: StudentDirectoryEntry }> {
   const cleanUid = sanitizeDocId(entry.uid);
+  const cleanRegNo = clampStr(entry.registerNumber.trim().toLowerCase(), 32);
   const cleanEntry: StudentDirectoryEntry = {
     uid: cleanUid,
-    registerNumber: clampStr(entry.registerNumber.trim().toLowerCase(), 32),
+    registerNumber: cleanRegNo,
     name: clampStr(entry.name.trim(), 120),
     schoolName: clampStr(entry.schoolName.trim(), 160),
     classId: sanitizeDocId(entry.classId || 'class_4', 64),
     username: clampStr(entry.username.trim().toLowerCase(), 64),
     email: clampStr(entry.email.trim().toLowerCase(), 200),
+    ...(entry.phone?.trim() ? { phone: clampStr(entry.phone.trim(), 32) } : {}),
     ...(entry.createdBy ? { createdBy: sanitizeDocId(entry.createdBy, 128) } : {}),
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
+
+  recordLocalRegSeq(extractRegisterSequence(cleanRegNo));
 
   const local = readLocalStudentDirectory().filter((item) => item.uid !== cleanUid);
   writeLocalStudentDirectory(
@@ -1709,22 +1813,62 @@ export async function saveStudentDirectoryEntry(
     )
   );
 
+  const ref = doc(db, 'student_directory', cleanUid);
+  const basePayload: Record<string, unknown> = {
+    uid: cleanEntry.uid,
+    registerNumber: cleanEntry.registerNumber,
+    name: cleanEntry.name,
+    schoolName: cleanEntry.schoolName,
+    classId: cleanEntry.classId,
+    username: cleanEntry.username,
+    email: cleanEntry.email,
+    updatedAt: serverTimestamp(),
+  };
+  if (cleanEntry.phone) basePayload.phone = cleanEntry.phone;
+  if (cleanEntry.createdBy) basePayload.createdBy = cleanEntry.createdBy;
+
+  const writeToCloud = async () => {
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data() as Record<string, unknown>;
+      const preservedCreatedAt = isFirestoreTimestampLike(existingData.createdAt)
+        ? existingData.createdAt
+        : serverTimestamp();
+      const preservedSchool =
+        cleanEntry.schoolName || (typeof existingData.schoolName === 'string' ? existingData.schoolName : '');
+      const nextPayload: Record<string, unknown> = {
+        ...basePayload,
+        schoolName: clampStr(preservedSchool, 160),
+        createdAt: preservedCreatedAt,
+      };
+      if (!nextPayload.createdBy && typeof existingData.createdBy === 'string' && existingData.createdBy) {
+        nextPayload.createdBy = sanitizeDocId(existingData.createdBy, 128);
+      }
+      await setDoc(ref, nextPayload);
+    } else {
+      await setDoc(ref, {
+        ...basePayload,
+        createdAt: serverTimestamp(),
+      });
+    }
+  };
+
   try {
-    const payload: Record<string, unknown> = {
-      uid: cleanEntry.uid,
-      registerNumber: cleanEntry.registerNumber,
-      name: cleanEntry.name,
-      schoolName: cleanEntry.schoolName,
-      classId: cleanEntry.classId,
-      username: cleanEntry.username,
-      email: cleanEntry.email,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-    if (cleanEntry.createdBy) payload.createdBy = cleanEntry.createdBy;
-    await setDoc(doc(db, 'student_directory', cleanUid), payload);
-    return { synced: true };
-  } catch {
-    return { synced: false };
+    await writeToCloud();
+    return { synced: true, entry: cleanEntry };
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code;
+    if (code === 'permission-denied') {
+      try {
+        await refreshAuthTokenClaims();
+        await writeToCloud();
+        return { synced: true, entry: cleanEntry };
+      } catch (retryErr) {
+        console.warn('[saveStudentDirectoryEntry] Retry after token refresh failed:', retryErr);
+      }
+    } else {
+      console.warn('[saveStudentDirectoryEntry] Cloud sync failed:', err);
+    }
+    return { synced: false, entry: cleanEntry };
   }
 }

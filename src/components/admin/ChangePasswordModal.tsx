@@ -1,14 +1,21 @@
-import { Eye, EyeOff, KeyRound, Loader2, Mail, RefreshCw, X } from 'lucide-react';
+import { Check, Copy, Eye, EyeOff, KeyRound, Loader2, Mail, MessageCircle, RefreshCw, X } from 'lucide-react';
 import { useState } from 'react';
 import {
+  buildCredentialsShareMessage,
+  buildWhatsAppHref,
   changeUserPasswordByAdmin,
+  copyToClipboard,
   generateSecurePassword,
+  getStudentLoginUrl,
   sendPasswordResetToUser,
 } from '../../lib/adminUserProvisioning.ts';
 
 interface ChangePasswordModalProps {
   studentName: string;
   registerNumber?: string;
+  schoolName?: string;
+  classNameLabel?: string;
+  phone?: string;
   username?: string;
   email: string;
   knownCurrentPassword?: string;
@@ -19,6 +26,9 @@ interface ChangePasswordModalProps {
 export function ChangePasswordModal({
   studentName,
   registerNumber,
+  schoolName,
+  classNameLabel = 'Class 4',
+  phone,
   username,
   email,
   knownCurrentPassword = '',
@@ -27,6 +37,8 @@ export function ChangePasswordModal({
 }: ChangePasswordModalProps) {
   const [currentPassword, setCurrentPassword] = useState(knownCurrentPassword);
   const [newPassword, setNewPassword] = useState(generateSecurePassword);
+  const [updatedPassword, setUpdatedPassword] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
   const [showPasswords, setShowPasswords] = useState(true);
   const [saving, setSaving] = useState(false);
   const [sendingReset, setSendingReset] = useState(false);
@@ -36,11 +48,13 @@ export function ChangePasswordModal({
   const handleUpdate = async () => {
     setErrorMsg(null);
     setNotice(null);
-    if (!currentPassword) {
+    const trimmedCurrent = currentPassword.trim();
+    const trimmedNext = newPassword.trim();
+    if (!trimmedCurrent) {
       setErrorMsg('Enter the student’s current password to update it directly, or use Send Reset Email below.');
       return;
     }
-    if (newPassword.length < 6) {
+    if (trimmedNext.length < 6) {
       setErrorMsg('New password must be at least 6 characters.');
       return;
     }
@@ -48,11 +62,13 @@ export function ChangePasswordModal({
     try {
       await changeUserPasswordByAdmin({
         email,
-        currentPassword,
-        newPassword,
+        currentPassword: trimmedCurrent,
+        newPassword: trimmedNext,
       });
-      onPasswordChanged(newPassword);
-      setNotice(`Password updated for ${studentName}! New password: ${newPassword}`);
+      setCurrentPassword(trimmedNext);
+      setUpdatedPassword(trimmedNext);
+      onPasswordChanged(trimmedNext);
+      setNotice(`Actual login password updated for ${studentName}! Share the new password below.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Could not update password.');
     } finally {
@@ -71,6 +87,29 @@ export function ChangePasswordModal({
       setErrorMsg(err instanceof Error ? err.message : 'Could not send reset email.');
     } finally {
       setSendingReset(false);
+    }
+  };
+
+  const shareMessage = updatedPassword
+    ? buildCredentialsShareMessage({
+        name: studentName,
+        email,
+        username: username || registerNumber,
+        registerNumber,
+        schoolName,
+        password: updatedPassword,
+        className: classNameLabel,
+        role: 'student',
+        loginUrl: getStudentLoginUrl(),
+      })
+    : '';
+
+  const handleCopyUpdated = async () => {
+    if (!shareMessage) return;
+    const ok = await copyToClipboard(shareMessage);
+    if (ok) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
     }
   };
 
@@ -100,8 +139,29 @@ export function ChangePasswordModal({
 
         <div className="p-5 space-y-4">
           {notice && (
-            <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs px-3.5 py-2.5 rounded-lg">
-              {notice}
+            <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs px-3.5 py-2.5 rounded-lg space-y-2">
+              <p>{notice}</p>
+              {updatedPassword && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyUpdated()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold bg-[#0B1B4A] text-white rounded-md hover:bg-[#132866] cursor-pointer"
+                  >
+                    {copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    {copied ? 'Copied!' : 'Copy New Login'}
+                  </button>
+                  <a
+                    href={buildWhatsAppHref(shareMessage, phone)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold bg-emerald-600 text-white rounded-md hover:bg-emerald-700"
+                  >
+                    <MessageCircle className="w-3 h-3" />
+                    Share on WhatsApp
+                  </a>
+                </div>
+              )}
             </div>
           )}
           {errorMsg && (
@@ -173,7 +233,7 @@ export function ChangePasswordModal({
             className="w-full inline-flex items-center justify-center gap-2 py-2.5 bg-[#0B1B4A] text-white text-xs font-semibold rounded-lg hover:bg-[#132866] cursor-pointer disabled:opacity-50"
           >
             {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <KeyRound className="w-3.5 h-3.5" />}
-            {saving ? 'Updating Password...' : 'Update Password (Admin Only)'}
+            {saving ? 'Updating Password...' : 'Update Real Password (Admin Only)'}
           </button>
 
           <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">

@@ -18,18 +18,23 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import {
   buildCredentialsShareMessage,
+  buildWhatsAppHref,
   copyToClipboard,
   createAccountByAdmin,
   generateSecurePassword,
-  getAppLoginUrl,
+  getStudentLoginUrl,
   STUDENT_LOGIN_DOMAIN,
   usernameToAuthEmail,
   type ProvisionAccountResult,
 } from '../../lib/adminUserProvisioning.ts';
 import {
+  collectUsedRegisterNumbers,
+  extractRegisterNumberFromUser,
+  extractRegisterSequence,
   formatRegisterNumber,
   getNextRegisterSequence,
   logAuditEvent,
+  recordLocalRegSeq,
   saveStudentDirectoryEntry,
 } from '../../lib/curriculumService.ts';
 import { mergeClassesWithDefaults } from '../../lib/classOptions.ts';
@@ -46,6 +51,7 @@ interface RegisterRow {
   registerNumber: string;
   name: string;
   schoolName: string;
+  phone: string;
   classId: string;
   username: string;
   password: string;
@@ -80,7 +86,19 @@ export function StudentRegisterPanel({
 }: StudentRegisterPanelProps) {
   const allClasses = useMemo(() => mergeClassesWithDefaults(classes), [classes]);
   const defaultClass = allClasses[0]?.id || 'class_4';
-  const nextBaseSeq = useMemo(() => getNextRegisterSequence(directory), [directory]);
+  const [localCreatedEntries, setLocalCreatedEntries] = useState<StudentDirectoryEntry[]>([]);
+
+  const effectiveDirectory = useMemo(() => {
+    const map = new Map<string, StudentDirectoryEntry>();
+    for (const d of directory) map.set(d.uid, d);
+    for (const d of localCreatedEntries) map.set(d.uid, d);
+    return Array.from(map.values());
+  }, [directory, localCreatedEntries]);
+
+  const nextBaseSeq = useMemo(
+    () => getNextRegisterSequence(effectiveDirectory, students),
+    [effectiveDirectory, students]
+  );
 
   const makeRow = (seq: number, classId: string, schoolName: string): RegisterRow => {
     const regNo = formatRegisterNumber(seq);
@@ -89,6 +107,7 @@ export function StudentRegisterPanel({
       registerNumber: regNo,
       name: '',
       schoolName,
+      phone: '',
       classId,
       username: regNo,
       password: generateSecurePassword(),
@@ -101,7 +120,7 @@ export function StudentRegisterPanel({
   );
   const [defaultClassId, setDefaultClassId] = useState(defaultClass);
   const [rows, setRows] = useState<RegisterRow[]>(() => [
-    makeRow(nextBaseSeq, defaultClass, directory[directory.length - 1]?.schoolName || ''),
+    makeRow(getNextRegisterSequence(directory, students), defaultClass, directory[directory.length - 1]?.schoolName || ''),
   ]);
   const [pasteText, setPasteText] = useState('');
   const [showPasswords, setShowPasswords] = useState(true);
@@ -123,26 +142,48 @@ export function StudentRegisterPanel({
     name: string;
     email: string;
     registerNumber?: string;
+    schoolName?: string;
+    classNameLabel?: string;
+    phone?: string;
     username?: string;
   } | null>(null);
 
   const getClassName = (classId?: string) =>
     allClasses.find((c) => c.id === classId)?.className || classId || 'Class 4';
 
-  const resequenceRows = (list: RegisterRow[], startSeq: number): RegisterRow[] =>
-    list.map((r, idx) => {
-      const regNo = formatRegisterNumber(startSeq + idx);
-      const prevAuto = r.username === r.registerNumber || !r.username.trim();
+  const resequenceRows = (list: RegisterRow[], startSeq: number): RegisterRow[] => {
+    const used = collectUsedRegisterNumbers(effectiveDirectory, students);
+    let cursor = startSeq;
+    return list.map((r) => {
+      while (used.has(formatRegisterNumber(cursor))) {
+        cursor += 1;
+      }
+      const regNo = formatRegisterNumber(cursor);
+      used.add(regNo);
+      cursor += 1;
+      const prevAuto =
+        r.username === r.registerNumber ||
+        !r.username.trim() ||
+        /^na\d+$/i.test(r.username.trim());
       return {
         ...r,
         registerNumber: regNo,
         username: prevAuto ? regNo : r.username,
       };
     });
+  };
 
   useEffect(() => {
+    if (!defaultSchoolName.trim()) {
+      const latestSchool = [...effectiveDirectory].reverse().find((d) => d.schoolName?.trim())?.schoolName;
+      if (latestSchool) setDefaultSchoolName(latestSchool);
+    }
+  }, [effectiveDirectory, defaultSchoolName]);
+
+  useEffect(() => {
+    if (registering) return;
     setRows((prev) => resequenceRows(prev, nextBaseSeq));
-  }, [nextBaseSeq]);
+  }, [nextBaseSeq, registering]);
 
   const handleAddRows = (count: number) => {
     setRows((prev) => {
@@ -187,6 +228,8 @@ export function StudentRegisterPanel({
       setErrorMsg('Paste at least one student line first.');
       return;
     }
+    const used = collectUsedRegisterNumbers(effectiveDirectory, students);
+    let cursor = nextBaseSeq;
     const parsed: RegisterRow[] = lines.map((line, idx) => {
       const parts = line.split(/[,\t;]+/).map((p) => p.trim());
       const name = parts[0] || '';
@@ -194,12 +237,19 @@ export function StudentRegisterPanel({
       const matchedClass = parts[2]
         ? allClasses.find((c) => c.className.toLowerCase() === parts[2].toLowerCase())?.id
         : undefined;
-      const regNo = formatRegisterNumber(nextBaseSeq + idx);
+      const phone = (parts[3] || '').slice(0, 32);
+      while (used.has(formatRegisterNumber(cursor))) {
+        cursor += 1;
+      }
+      const regNo = formatRegisterNumber(cursor);
+      used.add(regNo);
+      cursor += 1;
       return {
         id: `reg_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
         registerNumber: regNo,
         name,
         schoolName,
+        phone,
         classId: matchedClass || defaultClassId,
         username: regNo,
         password: generateSecurePassword(),
@@ -219,16 +269,49 @@ export function StudentRegisterPanel({
       return;
     }
 
-    const prepared = filledRows.map((r, idx) => {
-      const regNo = r.registerNumber.trim().toLowerCase() || formatRegisterNumber(nextBaseSeq + idx);
-      const username = (r.username.trim().toLowerCase() || regNo).replace(/[^a-z0-9._-]/g, '');
+    const invalidPassRow = filledRows.find((r) => r.password.trim().length < 6);
+    if (invalidPassRow) {
+      setErrorMsg(
+        `Password for "${invalidPassRow.name.trim()}" must be at least 6 characters (use the refresh icon to generate an easy password).`
+      );
+      return;
+    }
+
+    const used = collectUsedRegisterNumbers(effectiveDirectory, students);
+    let seqCursor = getNextRegisterSequence(effectiveDirectory, students);
+    const allocateNextReg = (): string => {
+      while (used.has(formatRegisterNumber(seqCursor))) {
+        seqCursor += 1;
+      }
+      const nextReg = formatRegisterNumber(seqCursor);
+      used.add(nextReg);
+      seqCursor += 1;
+      return nextReg;
+    };
+
+    const prepared = filledRows.map((r) => {
+      const candidateReg = r.registerNumber.trim().toLowerCase();
+      const regNo =
+        candidateReg && /^na\d+$/.test(candidateReg) && !used.has(formatRegisterNumber(extractRegisterSequence(candidateReg)))
+          ? (() => {
+              const normalized = formatRegisterNumber(extractRegisterSequence(candidateReg));
+              used.add(normalized);
+              const n = extractRegisterSequence(normalized);
+              if (n >= seqCursor) seqCursor = n + 1;
+              return normalized;
+            })()
+          : allocateNextReg();
+      const rawUsername = r.username.trim().toLowerCase();
+      const isAutoUsername = !rawUsername || rawUsername === candidateReg || /^na\d+$/.test(rawUsername);
+      const username = (isAutoUsername ? regNo : rawUsername).replace(/[^a-z0-9._-]/g, '') || regNo;
       const schoolName = (r.schoolName.trim() || defaultSchoolName.trim() || 'SkillX Junior School').slice(0, 160);
-      const password = r.password.trim().length >= 6 ? r.password.trim() : generateSecurePassword();
+      const password = r.password.trim();
       const email = usernameToAuthEmail(username, STUDENT_LOGIN_DOMAIN);
       return {
         ...r,
         registerNumber: regNo,
         username,
+        isAutoUsername,
         schoolName,
         password,
         email,
@@ -238,38 +321,81 @@ export function StudentRegisterPanel({
     setRegistering(true);
     const results: ProvisionAccountResult[] = [];
     const newPassMap: Record<string, string> = {};
+    const savedEntries: StudentDirectoryEntry[] = [];
+    let highestIssuedSeq = seqCursor - 1;
 
     for (let i = 0; i < prepared.length; i += 1) {
       const item = prepared[i];
-      setProgressText(`Registering ${item.registerNumber} — ${item.name} (${i + 1}/${prepared.length})...`);
-      const res = await createAccountByAdmin({
-        name: item.name,
-        email: item.email,
-        password: item.password,
-        classId: item.classId,
-        role: 'student',
-        sendVerification: false,
-      });
+      let activeRegNo = item.registerNumber;
+      let activeUsername = item.username;
+      let activeEmail = item.email;
+      let res: ProvisionAccountResult | null = null;
+
+      // Retry automatically with the next continuous na### number if an auto-generated ID already exists in Firebase Auth
+      const maxAttempts = item.isAutoUsername ? 40 : 1;
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        setProgressText(`Registering ${activeRegNo} — ${item.name} (${i + 1}/${prepared.length})...`);
+        res = await createAccountByAdmin({
+          name: item.name,
+          email: activeEmail,
+          password: item.password,
+          classId: item.classId,
+          role: 'student',
+          sendVerification: false,
+        });
+
+        if (
+          !res.success &&
+          item.isAutoUsername &&
+          res.error?.toLowerCase().includes('already registered')
+        ) {
+          recordLocalRegSeq(extractRegisterSequence(activeRegNo));
+          activeRegNo = allocateNextReg();
+          activeUsername = activeRegNo;
+          activeEmail = usernameToAuthEmail(activeUsername, STUDENT_LOGIN_DOMAIN);
+          continue;
+        }
+        break;
+      }
+
+      if (!res) continue;
 
       if (res.success && res.uid) {
-        await saveStudentDirectoryEntry({
+        const issuedSeq = extractRegisterSequence(activeRegNo);
+        if (issuedSeq > highestIssuedSeq) highestIssuedSeq = issuedSeq;
+        recordLocalRegSeq(issuedSeq);
+
+        const saved = await saveStudentDirectoryEntry({
           uid: res.uid,
-          registerNumber: item.registerNumber,
+          registerNumber: activeRegNo,
           name: item.name,
           schoolName: item.schoolName,
           classId: item.classId,
-          username: item.username,
-          email: item.email,
+          username: activeUsername,
+          email: activeEmail,
+          phone: item.phone.trim() || undefined,
           createdBy: actor.uid,
         });
+        savedEntries.push(saved.entry);
         newPassMap[res.uid] = item.password;
       }
 
       results.push({
         ...res,
-        registerNumber: item.registerNumber,
+        registerNumber: activeRegNo,
         schoolName: item.schoolName,
-        username: item.username,
+        username: activeUsername,
+        email: activeEmail,
+        phone: item.phone.trim() || undefined,
+      });
+    }
+
+    if (savedEntries.length > 0) {
+      setLocalCreatedEntries((prev) => {
+        const map = new Map<string, StudentDirectoryEntry>();
+        for (const e of prev) map.set(e.uid, e);
+        for (const e of savedEntries) map.set(e.uid, e);
+        return Array.from(map.values());
       });
     }
 
@@ -291,12 +417,16 @@ export function StudentRegisterPanel({
     setRegistering(false);
     setProgressText('');
 
-    const nextSeqAfter = nextBaseSeq + succeeded.length;
+    const mergedAfter = [...effectiveDirectory, ...savedEntries];
+    const nextSeqAfter = Math.max(
+      highestIssuedSeq + 1,
+      getNextRegisterSequence(mergedAfter, students)
+    );
     setRows([makeRow(nextSeqAfter, defaultClassId, defaultSchoolName)]);
 
     if (succeeded.length > 0) {
       setNotice(
-        `Registered ${succeeded.length} student${succeeded.length === 1 ? '' : 's'}! Share their Username & Password below.`
+        `Registered ${succeeded.length} student${succeeded.length === 1 ? '' : 's'} (${succeeded.map((s) => s.registerNumber).join(', ')})! Visible below in Registered Students.`
       );
     }
     if (succeeded.length < results.length) {
@@ -304,50 +434,60 @@ export function StudentRegisterPanel({
     }
   };
 
-  // Merge student directory with existing user profiles so older students also appear cleanly
+  // Merge student directory (remote + freshly created local entries) with existing user profiles
   const combinedStudents = useMemo(() => {
     const dirByUid = new Map<string, StudentDirectoryEntry>();
-    for (const d of directory) dirByUid.set(d.uid, d);
+    for (const d of effectiveDirectory) dirByUid.set(d.uid, d);
 
-    const rowsMap = new Map<string, { user: UserProfile; dir?: StudentDirectoryEntry }>();
+    const rowsMap = new Map<string, { user: UserProfile; dir?: StudentDirectoryEntry; regNo?: string }>();
     for (const u of students) {
-      rowsMap.set(u.uid, { user: u, dir: dirByUid.get(u.uid) });
+      const dir = dirByUid.get(u.uid);
+      rowsMap.set(u.uid, {
+        user: u,
+        dir,
+        regNo: extractRegisterNumberFromUser(u, dir),
+      });
     }
-    for (const d of directory) {
+    for (const d of effectiveDirectory) {
       if (!rowsMap.has(d.uid)) {
+        const synthesizedUser: UserProfile = {
+          uid: d.uid,
+          name: d.name,
+          email: d.email,
+          role: 'student',
+          classId: d.classId,
+          status: 'active',
+        };
         rowsMap.set(d.uid, {
-          user: {
-            uid: d.uid,
-            name: d.name,
-            email: d.email,
-            role: 'student',
-            classId: d.classId,
-            status: 'active',
-          },
+          user: synthesizedUser,
           dir: d,
+          regNo: extractRegisterNumberFromUser(synthesizedUser, d),
         });
       }
     }
 
     return Array.from(rowsMap.values())
-      .filter(({ user, dir }) => {
+      .filter(({ user, dir, regNo }) => {
         if (classFilter !== 'all' && (user.classId || dir?.classId || 'class_4') !== classFilter) {
           return false;
         }
         if (searchQuery.trim()) {
           const q = searchQuery.trim().toLowerCase();
-          return `${dir?.registerNumber || ''} ${user.name} ${dir?.schoolName || ''} ${dir?.username || ''} ${user.email}`
+          return `${regNo || ''} ${user.name} ${dir?.schoolName || ''} ${dir?.phone || ''} ${dir?.username || ''} ${user.email}`
             .toLowerCase()
             .includes(q);
         }
         return true;
       })
       .sort((a, b) => {
-        const ra = a.dir?.registerNumber || 'zzz';
-        const rb = b.dir?.registerNumber || 'zzz';
-        return ra.localeCompare(rb, undefined, { numeric: true });
+        const sa = extractRegisterSequence(a.regNo);
+        const sb = extractRegisterSequence(b.regNo);
+        if (sa > 0 && sb > 0) return sa - sb;
+        if (sa > 0) return -1;
+        if (sb > 0) return 1;
+        return a.user.name.localeCompare(b.user.name);
       });
-  }, [students, directory, classFilter, searchQuery]);
+  }, [students, effectiveDirectory, classFilter, searchQuery]);
 
   const handleCopyCredentials = async (key: string, message: string) => {
     const ok = await copyToClipboard(message);
@@ -358,14 +498,16 @@ export function StudentRegisterPanel({
   };
 
   const handleExportCsv = () => {
-    const loginUrl = getAppLoginUrl();
-    const headers = ['Register No.', 'Name', 'School Name', 'Class', 'Username', 'Login Email', 'Login URL'];
-    const csvRows = combinedStudents.map(({ user, dir }) => [
-      dir?.registerNumber || '',
+    const loginUrl = getStudentLoginUrl();
+    const headers = ['Register No.', 'Name', 'School Name', 'Phone Number', 'Class', 'Username', 'Password', 'Login Email', 'Login URL'];
+    const csvRows = combinedStudents.map(({ user, dir, regNo }) => [
+      regNo || '',
       user.name,
       dir?.schoolName || '',
+      dir?.phone || '',
       getClassName(user.classId || dir?.classId),
-      dir?.username || user.email,
+      dir?.username || regNo || user.email,
+      sessionPasswords[user.uid] || '',
       user.email,
       loginUrl,
     ]);
@@ -383,12 +525,13 @@ export function StudentRegisterPanel({
 
   const handleExportLastBatchCsv = () => {
     if (!lastResults) return;
-    const loginUrl = getAppLoginUrl();
-    const headers = ['Register No.', 'Name', 'School Name', 'Class', 'Username', 'Password', 'Login URL', 'Status'];
+    const loginUrl = getStudentLoginUrl();
+    const headers = ['Register No.', 'Name', 'School Name', 'Phone Number', 'Class', 'Username', 'Password', 'Login URL', 'Status'];
     const csvRows = lastResults.map((r) => [
       r.registerNumber || '',
       r.name,
       r.schoolName || '',
+      r.phone || '',
       getClassName(r.classId),
       r.username || r.email,
       r.success ? r.password : '',
@@ -434,7 +577,7 @@ export function StudentRegisterPanel({
               Student Register (Auto ID: {formatRegisterNumber(nextBaseSeq)}+)
             </h2>
             <p className="text-xs text-slate-300 mt-0.5">
-              Register students with Name, Class &amp; School Name. Register numbers (na001, na002...), usernames, and easy passwords generate automatically.
+              Register students with Name, Class, School Name &amp; Phone Number. Register numbers (na001, na002...), usernames, and easy passwords generate automatically.
             </p>
           </div>
           <div className="flex items-center gap-1 p-1 bg-white/10 rounded-lg text-xs font-semibold">
@@ -502,13 +645,13 @@ export function StudentRegisterPanel({
           {entryMode === 'paste' ? (
             <div className="space-y-3">
               <p className="text-xs text-slate-600">
-                Paste one student per line: <strong>Full Name</strong> (or <span className="font-mono text-[#0284C7]">Full Name, School Name, Class 5</span>). Register numbers, usernames &amp; passwords will be created automatically.
+                Paste one student per line: <strong>Full Name</strong> (or <span className="font-mono text-[#0284C7]">Full Name, School Name, Class 5, 9876543210</span>). Register numbers, usernames &amp; passwords will be created automatically.
               </p>
               <textarea
                 rows={6}
                 value={pasteText}
                 onChange={(e) => setPasteText(e.target.value)}
-                placeholder={`Aarav Sharma\nDiya Patel, National Public School, Class 5\nRohan Verma, National Public School, Class 6`}
+                placeholder={`Aarav Sharma\nDiya Patel, National Public School, Class 5, 9876543210\nRohan Verma, National Public School, Class 6, 9876501234`}
                 className="w-full p-3 text-sm font-mono border border-slate-200 rounded-xl bg-white"
               />
               <div className="flex justify-end">
@@ -560,6 +703,7 @@ export function StudentRegisterPanel({
                         <th className="px-3 py-2.5 font-medium">Reg. No.</th>
                         <th className="px-3 py-2.5 font-medium min-w-[160px]">Student Name *</th>
                         <th className="px-3 py-2.5 font-medium min-w-[170px]">School Name *</th>
+                        <th className="px-3 py-2.5 font-medium min-w-[140px]">Phone (WhatsApp)</th>
                         <th className="px-3 py-2.5 font-medium min-w-[115px]">Class</th>
                         <th className="px-3 py-2.5 font-medium min-w-[110px]">Username (Auto)</th>
                         <th className="px-3 py-2.5 font-medium min-w-[140px]">Easy Password (Auto)</th>
@@ -588,6 +732,15 @@ export function StudentRegisterPanel({
                               onChange={(e) => handleUpdateRow(row.id, { schoolName: e.target.value })}
                               placeholder={defaultSchoolName || 'School name'}
                               className="w-full px-2.5 py-1.5 border border-slate-200 rounded-md bg-white"
+                            />
+                          </td>
+                          <td className="px-3 py-2">
+                            <input
+                              type="tel"
+                              value={row.phone}
+                              onChange={(e) => handleUpdateRow(row.id, { phone: e.target.value })}
+                              placeholder="e.g. 9876543210"
+                              className="w-full px-2.5 py-1.5 font-mono border border-slate-200 rounded-md bg-white"
                             />
                           </td>
                           <td className="px-3 py-2">
@@ -743,7 +896,10 @@ export function StudentRegisterPanel({
                       <td className="px-4 py-2.5 font-mono font-bold text-[#0284C7]">{r.registerNumber}</td>
                       <td className="px-4 py-2.5">
                         <div className="font-semibold text-[#0B1B4A]">{r.name}</div>
-                        <div className="text-[11px] text-slate-500">{r.schoolName} · {getClassName(r.classId)}</div>
+                        <div className="text-[11px] text-slate-500">
+                          {r.schoolName} · {getClassName(r.classId)}
+                          {r.phone ? ` · ${r.phone}` : ''}
+                        </div>
                       </td>
                       <td className="px-4 py-2.5 font-mono text-[#0B1B4A]">{r.username || r.email}</td>
                       <td className="px-4 py-2.5 font-mono font-semibold text-emerald-700">
@@ -768,7 +924,7 @@ export function StudentRegisterPanel({
                               Copy
                             </button>
                             <a
-                              href={`https://wa.me/?text=${encodeURIComponent(msg)}`}
+                              href={buildWhatsAppHref(msg, r.phone)}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-emerald-600 text-white rounded-md hover:bg-emerald-700"
@@ -806,15 +962,25 @@ export function StudentRegisterPanel({
               Only Admins can change student passwords. Students cannot reset passwords from their login.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={handleExportCsv}
-            disabled={combinedStudents.length === 0}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold border border-slate-200 bg-white text-[#0B1B4A] rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-50"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Export Register CSV
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowPasswords((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium border border-slate-200 bg-white text-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer"
+            >
+              {showPasswords ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              {showPasswords ? 'Hide Passwords' : 'Show Passwords'}
+            </button>
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              disabled={combinedStudents.length === 0}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold border border-slate-200 bg-white text-[#0B1B4A] rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Export Register CSV
+            </button>
+          </div>
         </div>
 
         <div className="px-6 py-3 bg-[#F8FAFC] border-b border-slate-200 space-y-2.5">
@@ -823,7 +989,7 @@ export function StudentRegisterPanel({
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search by Reg. No. (na001), name, school, or username..."
+              placeholder="Search by Reg. No. (na001), name, school, phone, or username..."
               className="flex-1 min-w-[200px] px-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-white"
             />
             <select
@@ -873,36 +1039,84 @@ export function StudentRegisterPanel({
                 <th className="px-5 py-3 font-medium">Reg. No.</th>
                 <th className="px-4 py-3 font-medium">Student Name</th>
                 <th className="px-4 py-3 font-medium">School Name</th>
+                <th className="px-4 py-3 font-medium">Phone</th>
                 <th className="px-4 py-3 font-medium">Class</th>
                 <th className="px-4 py-3 font-medium">Username</th>
+                <th className="px-4 py-3 font-medium">Password</th>
                 <th className="px-5 py-3 font-medium text-right">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {combinedStudents.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-5 py-10 text-center text-sm text-slate-500">
+                  <td colSpan={8} className="px-5 py-10 text-center text-sm text-slate-500">
                     No students registered yet. Add your first student above — ID starts automatically at <strong>na001</strong>.
                   </td>
                 </tr>
               ) : (
-                combinedStudents.map(({ user, dir }) => (
+                combinedStudents.map(({ user, dir, regNo }) => {
+                  const savedPass = sessionPasswords[user.uid];
+                  return (
                   <tr key={user.uid} className="hover:bg-slate-50">
-                    <td className="px-5 py-3 font-mono text-xs font-bold text-[#0284C7]">
-                      {dir?.registerNumber || '—'}
+                    <td className="px-5 py-3 font-mono text-xs font-bold text-[#0284C7] whitespace-nowrap">
+                      {regNo || '—'}
                     </td>
                     <td className="px-4 py-3 font-medium text-[#0B1B4A]">{user.name}</td>
                     <td className="px-4 py-3 text-xs text-slate-600">{dir?.schoolName || '—'}</td>
+                    <td className="px-4 py-3 font-mono text-xs text-slate-600 whitespace-nowrap">
+                      {dir?.phone || '—'}
+                    </td>
                     <td className="px-4 py-3 text-xs text-slate-600">
                       {getClassName(user.classId || dir?.classId)}
                     </td>
                     <td className="px-4 py-3 font-mono text-xs text-slate-700">
-                      {dir?.username || user.email}
+                      {dir?.username || regNo || user.email}
+                    </td>
+                    <td className="px-4 py-3 font-mono text-xs whitespace-nowrap">
+                      {savedPass ? (
+                        <span className="font-semibold text-emerald-700">
+                          {showPasswords ? savedPass : '••••••••'}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setShareTarget({
+                              user,
+                              dir: dir || (regNo ? {
+                                uid: user.uid,
+                                registerNumber: regNo,
+                                name: user.name,
+                                schoolName: '',
+                                classId: user.classId || defaultClass,
+                                username: regNo,
+                                email: user.email,
+                              } : undefined),
+                            })
+                          }
+                          className="text-[11px] font-sans font-medium text-amber-700 hover:underline cursor-pointer"
+                        >
+                          Verify password
+                        </button>
+                      )}
                     </td>
                     <td className="px-5 py-3 text-right whitespace-nowrap">
                       <button
                         type="button"
-                        onClick={() => setShareTarget({ user, dir })}
+                        onClick={() =>
+                          setShareTarget({
+                            user,
+                            dir: dir || (regNo ? {
+                              uid: user.uid,
+                              registerNumber: regNo,
+                              name: user.name,
+                              schoolName: '',
+                              classId: user.classId || defaultClass,
+                              username: regNo,
+                              email: user.email,
+                            } : undefined),
+                          })
+                        }
                         className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium border border-sky-200 text-[#0284C7] bg-sky-50 rounded-md hover:bg-sky-100 mr-1.5 cursor-pointer"
                       >
                         <Share2 className="w-3 h-3" />
@@ -916,8 +1130,11 @@ export function StudentRegisterPanel({
                               uid: user.uid,
                               name: user.name,
                               email: user.email,
-                              registerNumber: dir?.registerNumber,
-                              username: dir?.username,
+                              registerNumber: regNo,
+                              schoolName: dir?.schoolName,
+                              classNameLabel: getClassName(user.classId || dir?.classId),
+                              phone: dir?.phone,
+                              username: dir?.username || regNo,
                             })
                           }
                           className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium border border-slate-200 text-[#0B1B4A] bg-white rounded-md hover:bg-slate-50 cursor-pointer"
@@ -928,7 +1145,8 @@ export function StudentRegisterPanel({
                       )}
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -939,11 +1157,40 @@ export function StudentRegisterPanel({
         <ShareCredentialsModal
           user={shareTarget.user}
           classNameLabel={getClassName(shareTarget.user.classId || shareTarget.dir?.classId)}
-          registerNumber={shareTarget.dir?.registerNumber}
+          registerNumber={extractRegisterNumberFromUser(shareTarget.user, shareTarget.dir)}
           schoolName={shareTarget.dir?.schoolName}
-          username={shareTarget.dir?.username}
+          username={shareTarget.dir?.username || extractRegisterNumberFromUser(shareTarget.user, shareTarget.dir)}
+          phone={shareTarget.dir?.phone}
           sessionPassword={sessionPasswords[shareTarget.user.uid]}
           isAdmin={isAdmin}
+          onSavePassword={(nextPass) =>
+            onUpdateSessionPasswords({ [shareTarget.user.uid]: nextPass })
+          }
+          onSaveDetails={async ({ schoolName: nextSchool, phone: nextPhone }) => {
+            const existing = shareTarget.dir;
+            const resolvedReg =
+              extractRegisterNumberFromUser(shareTarget.user, existing) ||
+              formatRegisterNumber(getNextRegisterSequence(effectiveDirectory, students));
+            const saved = await saveStudentDirectoryEntry({
+              uid: shareTarget.user.uid,
+              registerNumber: resolvedReg,
+              name: existing?.name || shareTarget.user.name,
+              schoolName: nextSchool || existing?.schoolName || defaultSchoolName || '',
+              classId: existing?.classId || shareTarget.user.classId || defaultClass,
+              username: existing?.username || resolvedReg,
+              email: existing?.email || shareTarget.user.email,
+              phone: nextPhone || undefined,
+              createdBy: existing?.createdBy || actor.uid,
+            });
+            setLocalCreatedEntries((prev) => {
+              const map = new Map<string, StudentDirectoryEntry>();
+              for (const e of prev) map.set(e.uid, e);
+              map.set(saved.entry.uid, saved.entry);
+              return Array.from(map.values());
+            });
+            await onRefresh();
+            setShareTarget((prev) => (prev ? { ...prev, dir: saved.entry } : null));
+          }}
           onClose={() => setShareTarget(null)}
         />
       )}
@@ -952,6 +1199,9 @@ export function StudentRegisterPanel({
         <ChangePasswordModal
           studentName={passwordTarget.name}
           registerNumber={passwordTarget.registerNumber}
+          schoolName={passwordTarget.schoolName}
+          classNameLabel={passwordTarget.classNameLabel}
+          phone={passwordTarget.phone}
           username={passwordTarget.username}
           email={passwordTarget.email}
           knownCurrentPassword={sessionPasswords[passwordTarget.uid]}

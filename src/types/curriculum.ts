@@ -373,6 +373,7 @@ export interface StudentDirectoryEntry {
   classId: string;
   username: string;
   email: string;
+  phone?: string;
   createdBy?: string;
   createdAt?: unknown;
   updatedAt?: unknown;

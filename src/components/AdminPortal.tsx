@@ -33,16 +33,22 @@ import {
 import { mergeClassesWithDefaults } from '../lib/classOptions.ts';
 import {
   adminUpdateUser,
+  collectUsedRegisterNumbers,
   deleteClassLevel,
   deleteLesson,
   deleteSubject,
   deleteSyllabusRecord,
+  extractRegisterNumberFromUser,
+  extractRegisterSequence,
+  formatRegisterNumber,
+  getNextRegisterSequence,
   logAuditEvent,
   resolveRoleRequest,
   saveAnswerKey,
   saveAssignment,
   saveClassLevel,
   saveLesson,
+  saveStudentDirectoryEntry,
   saveSubject,
   saveVideoContent,
   saveWeeklyWorksheet,
@@ -158,8 +164,27 @@ export function AdminPortal({
   const [showBulkRegister, setShowBulkRegister] = useState(false);
   const [shareTargetUser, setShareTargetUser] = useState<UserProfile | null>(null);
   const [passwordTargetUser, setPasswordTargetUser] = useState<UserProfile | null>(null);
-  // In-memory only (cleared on refresh) so admin can re-share newly created passwords during the same session
-  const [sessionPasswords, setSessionPasswords] = useState<Record<string, string>>({});
+  // Persisted in this Admin browser profile so student passwords stay ready to share via WhatsApp after refresh
+  const PASS_CACHE_KEY = 'skillx_admin_student_passwords';
+  const [sessionPasswords, setSessionPasswords] = useState<Record<string, string>>(() => {
+    try {
+      const raw = localStorage.getItem(PASS_CACHE_KEY);
+      return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const saveStudentPasswords = (patch: Record<string, string>) => {
+    setSessionPasswords((prev) => {
+      const next = { ...prev, ...patch };
+      try {
+        localStorage.setItem(PASS_CACHE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const allClasses = useMemo(() => mergeClassesWithDefaults(classes), [classes]);
   const dirByUid = useMemo(() => {
@@ -1055,9 +1080,7 @@ export function AdminPortal({
           directory={studentDirectory}
           directorySynced={studentDirectorySynced}
           sessionPasswords={sessionPasswords}
-          onUpdateSessionPasswords={(patch) =>
-            setSessionPasswords((prev) => ({ ...prev, ...patch }))
-          }
+          onUpdateSessionPasswords={saveStudentPasswords}
           onRefresh={onRefreshAll}
         />
       )}
@@ -1219,9 +1242,9 @@ export function AdminPortal({
                         <tr key={u.uid} className="hover:bg-slate-50">
                           <td className="px-5 py-3">
                             <div className="font-medium text-[#0B1B4A] flex items-center gap-2">
-                              {dirByUid.get(u.uid)?.registerNumber && (
+                              {extractRegisterNumberFromUser(u, dirByUid.get(u.uid)) && (
                                 <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-100 text-[#0284C7]">
-                                  {dirByUid.get(u.uid)?.registerNumber}
+                                  {extractRegisterNumberFromUser(u, dirByUid.get(u.uid))}
                                 </span>
                               )}
                               {u.name}
@@ -1233,7 +1256,8 @@ export function AdminPortal({
                             </div>
                             <div className="text-xs text-slate-500">
                               {dirByUid.get(u.uid)?.schoolName ? `${dirByUid.get(u.uid)?.schoolName} · ` : ''}
-                              {dirByUid.get(u.uid)?.username || u.email}
+                              {dirByUid.get(u.uid)?.username || extractRegisterNumberFromUser(u, dirByUid.get(u.uid)) || u.email}
+                              {dirByUid.get(u.uid)?.phone ? ` · ${dirByUid.get(u.uid)?.phone}` : ''}
                             </div>
                           </td>
                           <td className="px-4 py-3 text-xs">
@@ -1385,15 +1409,49 @@ export function AdminPortal({
           classes={classes}
           onClose={() => setShowBulkRegister(false)}
           onAccountsCreated={async (created) => {
-            setSessionPasswords((prev) => {
-              const next = { ...prev };
-              for (const item of created) {
-                if (item.uid && item.password) {
-                  next[item.uid] = item.password;
-                }
+            const patch: Record<string, string> = {};
+            for (const item of created) {
+              if (item.uid && item.password && item.role === 'student') {
+                patch[item.uid] = item.password;
               }
-              return next;
-            });
+            }
+            if (Object.keys(patch).length > 0) saveStudentPasswords(patch);
+            const usedRegs = collectUsedRegisterNumbers(studentDirectory, users);
+            let nextSeq = getNextRegisterSequence(studentDirectory, users);
+            const allocateNext = () => {
+              while (usedRegs.has(formatRegisterNumber(nextSeq))) {
+                nextSeq += 1;
+              }
+              const reg = formatRegisterNumber(nextSeq);
+              usedRegs.add(reg);
+              nextSeq += 1;
+              return reg;
+            };
+            for (const item of created) {
+              if (item.uid && item.role === 'student') {
+                const candidateSeq = extractRegisterSequence(item.registerNumber || item.email);
+                const regNo =
+                  candidateSeq > 0 && !usedRegs.has(formatRegisterNumber(candidateSeq))
+                    ? (() => {
+                        const r = formatRegisterNumber(candidateSeq);
+                        usedRegs.add(r);
+                        if (candidateSeq >= nextSeq) nextSeq = candidateSeq + 1;
+                        return r;
+                      })()
+                    : allocateNext();
+                await saveStudentDirectoryEntry({
+                  uid: item.uid,
+                  registerNumber: regNo,
+                  name: item.name,
+                  schoolName: item.schoolName || '',
+                  classId: item.classId || 'class_4',
+                  username: item.username || regNo,
+                  email: item.email,
+                  phone: item.phone || undefined,
+                  createdBy: actor.uid,
+                }).catch(() => undefined);
+              }
+            }
             await onRefreshAll();
             setNotice(`Registered ${created.length} new account${created.length === 1 ? '' : 's'}! Share credentials from the modal or each user row.`);
           }}
@@ -1405,11 +1463,31 @@ export function AdminPortal({
         <ShareCredentialsModal
           user={shareTargetUser}
           classNameLabel={allClasses.find((c) => c.id === shareTargetUser.classId)?.className || shareTargetUser.classId || 'Class 4'}
-          registerNumber={dirByUid.get(shareTargetUser.uid)?.registerNumber}
+          registerNumber={extractRegisterNumberFromUser(shareTargetUser, dirByUid.get(shareTargetUser.uid))}
           schoolName={dirByUid.get(shareTargetUser.uid)?.schoolName}
-          username={dirByUid.get(shareTargetUser.uid)?.username}
+          username={dirByUid.get(shareTargetUser.uid)?.username || extractRegisterNumberFromUser(shareTargetUser, dirByUid.get(shareTargetUser.uid))}
+          phone={dirByUid.get(shareTargetUser.uid)?.phone}
           sessionPassword={sessionPasswords[shareTargetUser.uid]}
           isAdmin={isAdmin}
+          onSaveDetails={async ({ schoolName: nextSchool, phone: nextPhone }) => {
+            const existing = dirByUid.get(shareTargetUser.uid);
+            const resolvedReg =
+              extractRegisterNumberFromUser(shareTargetUser, existing) ||
+              formatRegisterNumber(getNextRegisterSequence(studentDirectory, users));
+            await saveStudentDirectoryEntry({
+              uid: shareTargetUser.uid,
+              registerNumber: resolvedReg,
+              name: existing?.name || shareTargetUser.name,
+              schoolName: nextSchool || existing?.schoolName || '',
+              classId: existing?.classId || shareTargetUser.classId || 'class_4',
+              username: existing?.username || resolvedReg,
+              email: existing?.email || shareTargetUser.email,
+              phone: nextPhone || undefined,
+              createdBy: existing?.createdBy || actor.uid,
+            });
+            await onRefreshAll();
+          }}
+          onSavePassword={(nextPass) => saveStudentPasswords({ [shareTargetUser.uid]: nextPass })}
           onClose={() => setShareTargetUser(null)}
         />
       )}
@@ -1418,14 +1496,15 @@ export function AdminPortal({
       {passwordTargetUser && (
         <ChangePasswordModal
           studentName={passwordTargetUser.name}
-          registerNumber={dirByUid.get(passwordTargetUser.uid)?.registerNumber}
-          username={dirByUid.get(passwordTargetUser.uid)?.username}
+          registerNumber={extractRegisterNumberFromUser(passwordTargetUser, dirByUid.get(passwordTargetUser.uid))}
+          schoolName={dirByUid.get(passwordTargetUser.uid)?.schoolName}
+          classNameLabel={allClasses.find((c) => c.id === passwordTargetUser.classId)?.className || passwordTargetUser.classId || 'Class 4'}
+          phone={dirByUid.get(passwordTargetUser.uid)?.phone}
+          username={dirByUid.get(passwordTargetUser.uid)?.username || extractRegisterNumberFromUser(passwordTargetUser, dirByUid.get(passwordTargetUser.uid))}
           email={passwordTargetUser.email}
           knownCurrentPassword={sessionPasswords[passwordTargetUser.uid]}
           onClose={() => setPasswordTargetUser(null)}
-          onPasswordChanged={(nextPass) =>
-            setSessionPasswords((prev) => ({ ...prev, [passwordTargetUser.uid]: nextPass }))
-          }
+          onPasswordChanged={(nextPass) => saveStudentPasswords({ [passwordTargetUser.uid]: nextPass })}
         />
       )}
     </div>

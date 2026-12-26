@@ -9,6 +9,7 @@ import {
   GraduationCap,
   Layers,
   LayoutDashboard,
+  ListChecks,
   Loader2,
   Presentation,
   Search,
@@ -41,6 +42,7 @@ import type {
   Chapter,
   ClassLevel,
   Lesson,
+  StudentDirectoryEntry,
   StudentProgress,
   Subject,
   UserProfile,
@@ -60,6 +62,7 @@ interface StudentPortalProps {
   navResetTick?: number;
   onChangeNav: (key: StudentNavKey) => void;
   profile: UserProfile;
+  studentDirEntry?: StudentDirectoryEntry | null;
   classes: ClassLevel[];
   subjects: Subject[];
   chapters: Chapter[];
@@ -68,6 +71,8 @@ interface StudentPortalProps {
   attendanceRecords?: AttendanceRecord[];
   searchQuery: string;
   isStaff: boolean;
+  /** When true (default), students only see PPT, Quiz, and Assignments (hiding Theory, Practical, Video, Theory PDF, Complete ZIP, and Answer Keys). */
+  studentOnly?: boolean;
   onRefreshProgress: () => void;
   onProfileUpdated: (patch: Partial<UserProfile>) => void;
 }
@@ -77,6 +82,7 @@ export function StudentPortal({
   navResetTick = 0,
   onChangeNav,
   profile,
+  studentDirEntry = null,
   classes,
   subjects,
   chapters,
@@ -85,9 +91,13 @@ export function StudentPortal({
   attendanceRecords = [],
   searchQuery,
   isStaff,
+  studentOnly = true,
   onRefreshProgress,
   onProfileUpdated,
 }: StudentPortalProps) {
+  const showStaffActions = isStaff && !studentOnly;
+  const sanitizeTab = (next: LessonViewerTab): LessonViewerTab =>
+    studentOnly && next !== 'ppt' && next !== 'quiz' && next !== 'assignment' ? 'ppt' : next;
   const storeKey = `skillx_student_view_${profile.uid}`;
   const saved = useMemo(() => {
     try {
@@ -123,8 +133,8 @@ export function StudentPortal({
       : classSubjects[0]?.id || '';
 
   const [activeLessonId, setActiveLessonId] = useState<string | null>(saved.activeLessonId || null);
-  const [activeLessonTab, setActiveLessonTab] = useState<LessonViewerTab>(
-    saved.activeLessonTab || 'all'
+  const [activeLessonTab, setActiveLessonTab] = useState<LessonViewerTab>(() =>
+    sanitizeTab(saved.activeLessonTab || (studentOnly ? 'ppt' : 'all'))
   );
 
   useEffect(() => {
@@ -183,9 +193,15 @@ export function StudentPortal({
     return map;
   }, [progressList]);
 
-  const completedInSubject = currentLessons.filter(
-    (l) => progressMap.get(l.id)?.status === 'completed' || progressMap.get(l.id)?.theoryCompleted
-  ).length;
+  const completedInSubject = currentLessons.filter((l) => {
+    const p = progressMap.get(l.id);
+    if (!p) return false;
+    if (p.status === 'completed') return true;
+    if (studentOnly) {
+      return Boolean(p.assignmentSubmitted || typeof p.score === 'number');
+    }
+    return Boolean(p.theoryCompleted);
+  }).length;
   const pct = currentLessons.length > 0 ? Math.round((completedInSubject / currentLessons.length) * 100) : 0;
 
   const todayLesson =
@@ -206,8 +222,8 @@ export function StudentPortal({
     });
   }, [searchQuery, publishedLessons, classes, subjects]);
 
-  const openLesson = (lessonId: string, tab: LessonViewerTab = 'all') => {
-    setActiveLessonTab(tab);
+  const openLesson = (lessonId: string, tab: LessonViewerTab = studentOnly ? 'ppt' : 'all') => {
+    setActiveLessonTab(sanitizeTab(tab));
     setActiveLessonId(lessonId);
   };
 
@@ -296,7 +312,7 @@ export function StudentPortal({
       const sub = subjects.find((s) => s.id === lesson.subjectId)?.subjectName || 'AI';
       const [assignment, answerKey] = await Promise.all([
         fetchAssignment(lesson.id),
-        withAnswers && isStaff ? fetchAnswerKey(lesson.id).catch(() => null) : Promise.resolve(null),
+        withAnswers && showStaffActions ? fetchAnswerKey(lesson.id).catch(() => null) : Promise.resolve(null),
       ]);
       if (!assignment) {
         setDownloadError(`Assignment is not prepared for Day ${lesson.dayNumber} yet.`);
@@ -324,7 +340,7 @@ export function StudentPortal({
         fetchPptContent(lesson.id).catch(() => null),
         fetchAssignment(lesson.id).catch(() => null),
         fetchVideoContent(lesson.id).catch(() => null),
-        isStaff ? fetchAnswerKey(lesson.id).catch(() => null) : Promise.resolve(null),
+        showStaffActions ? fetchAnswerKey(lesson.id).catch(() => null) : Promise.resolve(null),
       ]);
       await downloadLessonZip({
         lesson,
@@ -332,9 +348,9 @@ export function StudentPortal({
         subjectName: sub,
         ppt,
         assignment,
-        answerKey: isStaff ? answerKey : null,
+        answerKey: showStaffActions ? answerKey : null,
         video,
-        includeQuizAnswers: isStaff,
+        includeQuizAnswers: showStaffActions,
       });
     } catch (err) {
       setDownloadError(err instanceof Error ? err.message : 'Could not download complete lesson ZIP.');
@@ -355,15 +371,16 @@ export function StudentPortal({
         subjectNameLabel={subLabel}
         chapterLessons={currentLessons.filter((l) => l.chapterId === activeLesson.chapterId)}
         allSubjectLessons={currentLessons}
-        onSelectLesson={(lessonId, nextTab) => openLesson(lessonId, nextTab || 'all')}
+        onSelectLesson={(lessonId, nextTab) => openLesson(lessonId, nextTab || (studentOnly ? 'ppt' : 'all'))}
         actorName={profile.name}
         totalDaysInSubject={currentLessons.length || 1}
         completedDaysCount={completedInSubject}
         progress={progressMap.get(activeLesson.id) || null}
         studentId={profile.uid}
         isStaff={isStaff}
-        initialTab={activeLessonTab}
-        onTabChange={setActiveLessonTab}
+        studentOnly={studentOnly}
+        initialTab={sanitizeTab(activeLessonTab)}
+        onTabChange={(next) => setActiveLessonTab(sanitizeTab(next))}
         onBack={() => setActiveLessonId(null)}
         onProgressUpdated={onRefreshProgress}
       />
@@ -467,6 +484,39 @@ export function StudentPortal({
       {/* STUDENT DASHBOARD */}
       {activeNav === 'dashboard' && (
         <div className="space-y-6">
+          <div className="bg-white border border-slate-200/80 rounded-2xl px-5 py-4 flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <img
+                src="/assets/aistudio/skillx_junior_aa8762b5.png"
+                alt="nattonskillxjunior"
+                referrerPolicy="no-referrer"
+                className="h-12 sm:h-14 w-auto object-contain shrink-0"
+              />
+              <div className="min-w-0">
+                <div className="text-[11px] font-bold tracking-wide text-[#0284C7]">
+                  nattonskillxjunior
+                </div>
+                <div className="font-display text-base sm:text-lg font-bold text-[#0B1B4A] truncate">
+                  Welcome, {profile.name}
+                </div>
+              </div>
+            </div>
+            {(studentDirEntry?.registerNumber || studentDirEntry?.schoolName) && (
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+                {studentDirEntry?.registerNumber && (
+                  <span>
+                    Reg. No.: <strong className="font-mono text-[#0284C7]">{studentDirEntry.registerNumber}</strong>
+                  </span>
+                )}
+                {studentDirEntry?.schoolName && (
+                  <span className="truncate max-w-[220px]">
+                    School: <strong className="text-[#0B1B4A]">{studentDirEntry.schoolName}</strong>
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+
           <div className="grid lg:grid-cols-12 gap-6 items-stretch">
             {/* My Learning Progress Card */}
             <div className="lg:col-span-5 bg-white border border-slate-200/80 rounded-2xl overflow-hidden flex flex-col justify-between">
@@ -481,6 +531,26 @@ export function StudentPortal({
                     {selectedClassName}
                   </h1>
                   <p className="text-sm text-slate-600 mt-0.5">{selectedSubjectName}</p>
+                  {(studentDirEntry?.registerNumber || studentDirEntry?.schoolName) && (
+                    <div className="mt-3 pt-3 border-t border-slate-100 space-y-1 text-xs">
+                      {studentDirEntry?.registerNumber && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-slate-500">Register No.</span>
+                          <span className="font-mono font-bold text-[#0284C7]">
+                            {studentDirEntry.registerNumber}
+                          </span>
+                        </div>
+                      )}
+                      {studentDirEntry?.schoolName && (
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-slate-500 shrink-0">School</span>
+                          <span className="font-medium text-[#0B1B4A] truncate">
+                            {studentDirEntry.schoolName}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="mt-8">
@@ -522,31 +592,61 @@ export function StudentPortal({
                         {todayLesson.title}
                       </h2>
                       <p className="text-sm text-slate-200 leading-relaxed max-w-xl">
-                        {todayLesson.hook || todayLesson.learningObjective || 'Start today’s story-first lesson to learn with real-world examples.'}
+                        {studentOnly
+                          ? todayLesson.learningObjective || 'Access your PPT slides, Quick Quiz, and Daily Assignment for today’s topic.'
+                          : todayLesson.hook || todayLesson.learningObjective || 'Start today’s story-first lesson to learn with real-world examples.'}
                       </p>
                     </div>
                     <div className="mt-8 flex flex-wrap items-center gap-3">
-                      <button
-                        onClick={() => openLesson(todayLesson.id, 'all')}
-                        className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#00A8E8] text-[#06102E] text-sm font-semibold rounded-lg hover:bg-sky-300 transition-colors cursor-pointer"
-                      >
-                        <BookOpen className="w-4 h-4" />
-                        Start Lesson
-                      </button>
-                      <button
-                        onClick={() => openLesson(todayLesson.id, 'ppt')}
-                        className="inline-flex items-center gap-2 px-4 py-2.5 bg-white/10 text-white text-sm font-medium rounded-lg hover:bg-white/20 transition-colors cursor-pointer"
-                      >
-                        <Presentation className="w-4 h-4" />
-                        View PPT
-                      </button>
-                      <button
-                        onClick={() => openLesson(todayLesson.id, 'assignment')}
-                        className="inline-flex items-center gap-2 px-4 py-2.5 bg-white/10 text-white text-sm font-medium rounded-lg hover:bg-white/20 transition-colors cursor-pointer"
-                      >
-                        <ClipboardCheck className="w-4 h-4" />
-                        View Assignment
-                      </button>
+                      {!studentOnly ? (
+                        <>
+                          <button
+                            onClick={() => openLesson(todayLesson.id, 'all')}
+                            className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#00A8E8] text-[#06102E] text-sm font-semibold rounded-lg hover:bg-sky-300 transition-colors cursor-pointer"
+                          >
+                            <BookOpen className="w-4 h-4" />
+                            Start Lesson
+                          </button>
+                          <button
+                            onClick={() => openLesson(todayLesson.id, 'ppt')}
+                            className="inline-flex items-center gap-2 px-4 py-2.5 bg-white/10 text-white text-sm font-medium rounded-lg hover:bg-white/20 transition-colors cursor-pointer"
+                          >
+                            <Presentation className="w-4 h-4" />
+                            View PPT
+                          </button>
+                          <button
+                            onClick={() => openLesson(todayLesson.id, 'assignment')}
+                            className="inline-flex items-center gap-2 px-4 py-2.5 bg-white/10 text-white text-sm font-medium rounded-lg hover:bg-white/20 transition-colors cursor-pointer"
+                          >
+                            <ClipboardCheck className="w-4 h-4" />
+                            View Assignment
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            onClick={() => openLesson(todayLesson.id, 'ppt')}
+                            className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#00A8E8] text-[#06102E] text-sm font-semibold rounded-lg hover:bg-sky-300 transition-colors cursor-pointer"
+                          >
+                            <Presentation className="w-4 h-4" />
+                            View PPT
+                          </button>
+                          <button
+                            onClick={() => openLesson(todayLesson.id, 'quiz')}
+                            className="inline-flex items-center gap-2 px-4 py-2.5 bg-white/10 text-white text-sm font-medium rounded-lg hover:bg-white/20 transition-colors cursor-pointer"
+                          >
+                            <ListChecks className="w-4 h-4" />
+                            Take Quiz
+                          </button>
+                          <button
+                            onClick={() => openLesson(todayLesson.id, 'assignment')}
+                            className="inline-flex items-center gap-2 px-4 py-2.5 bg-white/10 text-white text-sm font-medium rounded-lg hover:bg-white/20 transition-colors cursor-pointer"
+                          >
+                            <ClipboardCheck className="w-4 h-4" />
+                            View Assignment
+                          </button>
+                        </>
+                      )}
                     </div>
                   </>
                 ) : (
@@ -564,15 +664,15 @@ export function StudentPortal({
             </div>
           </div>
 
-          {/* Weekend Study Plan: Saturday Homework & Sunday Pre-Class Reading */}
+          {/* Weekend Study Plan: Saturday Homework (and Sunday Pre-Class Reading for staff/full access) */}
           {todayLesson && (() => {
             const satLesson = findPairedSaturdayLesson(todayLesson, currentLessons);
-            const sunLesson = findPairedSundayLesson(todayLesson, currentLessons);
+            const sunLesson = !studentOnly ? findPairedSundayLesson(todayLesson, currentLessons) : null;
             if (!satLesson && !sunLesson) return null;
             const satHw = satLesson ? buildSaturdayHomework(satLesson) : [];
             const sunPrep = sunLesson ? buildSundayPreRead(sunLesson) : null;
             return (
-              <div className="grid lg:grid-cols-2 gap-6 items-stretch">
+              <div className={`grid gap-6 items-stretch ${sunPrep ? 'lg:grid-cols-2' : 'lg:grid-cols-1'}`}>
                 {satLesson && (
                   <div className="bg-white border border-slate-200/80 rounded-2xl overflow-hidden flex flex-col justify-between">
                     <div className="h-1 w-full bg-[#F15A29]" />
@@ -602,7 +702,7 @@ export function StudentPortal({
                         onClick={() => openLesson(satLesson.id, 'assignment')}
                         className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#F15A29] hover:underline self-start cursor-pointer"
                       >
-                        Open Saturday Lesson & Homework
+                        Open Saturday Assignment
                         <ArrowRight className="w-3.5 h-3.5" />
                       </button>
                     </div>
@@ -649,11 +749,133 @@ export function StudentPortal({
             );
           })()}
 
+          {/* Course Overview (Partial Access: PPT, Quiz & Assignment) */}
+          <div className="bg-white border border-slate-200/80 rounded-2xl overflow-hidden">
+            <div className="px-5 sm:px-6 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-base sm:text-lg font-bold text-[#0B1B4A] flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-[#00A8E8]" />
+                  Course Overview
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {selectedClassName} · {selectedSubjectName}
+                  {studentOnly ? ' · Access PPT, Quiz & Assignments' : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onChangeNav('curriculum')}
+                className="text-xs font-semibold text-[#0284C7] hover:underline cursor-pointer"
+              >
+                Full Overview
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 divide-x divide-y sm:divide-y-0 divide-slate-100 bg-[#F8FBFF] border-b border-slate-100">
+              <div className="p-4 text-center">
+                <div className="font-display text-xl sm:text-2xl font-bold text-[#0B1B4A] tabular-nums">
+                  {currentChapters.length}
+                </div>
+                <div className="text-[11px] font-medium text-slate-500 mt-0.5">Chapters</div>
+              </div>
+              <div className="p-4 text-center">
+                <div className="font-display text-xl sm:text-2xl font-bold text-[#0284C7] tabular-nums">
+                  {currentLessons.length}
+                </div>
+                <div className="text-[11px] font-medium text-slate-500 mt-0.5">PPT Decks</div>
+              </div>
+              <div className="p-4 text-center">
+                <div className="font-display text-xl sm:text-2xl font-bold text-amber-600 tabular-nums">
+                  {currentLessons.filter((l) => (l.quizQuestions?.length || 0) > 0).length}
+                </div>
+                <div className="text-[11px] font-medium text-slate-500 mt-0.5">Quizzes</div>
+              </div>
+              <div className="p-4 text-center">
+                <div className="font-display text-xl sm:text-2xl font-bold text-[#65A30D] tabular-nums">
+                  {currentLessons.length}
+                </div>
+                <div className="text-[11px] font-medium text-slate-500 mt-0.5">Assignments</div>
+              </div>
+            </div>
+
+            {currentChapters.length === 0 ? (
+              <div className="p-6 text-center text-sm text-slate-500">
+                Course chapters for {selectedClassName} · {selectedSubjectName} will appear here once published.
+              </div>
+            ) : (
+              <div className="p-4 sm:p-5 grid sm:grid-cols-2 gap-3.5">
+                {currentChapters.map((ch) => {
+                  const chLessons = currentLessons.filter((l) => l.chapterId === ch.id);
+                  const chDone = chLessons.filter((l) => {
+                    const p = progressMap.get(l.id);
+                    return p?.status === 'completed' || (studentOnly && Boolean(p?.assignmentSubmitted || typeof p?.score === 'number'));
+                  }).length;
+                  const chPct = chLessons.length > 0 ? Math.round((chDone / chLessons.length) * 100) : 0;
+                  const firstLesson = chLessons.find((l) => progressMap.get(l.id)?.status !== 'completed') || chLessons[0];
+                  return (
+                    <div
+                      key={ch.id}
+                      className="border border-slate-200 rounded-xl p-4 bg-white flex flex-col justify-between gap-3"
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2 text-[11px] mb-1">
+                          <span className="font-mono font-semibold text-[#0284C7]">
+                            Chapter {ch.chapterNumber}
+                          </span>
+                          <span className="text-slate-500 tabular-nums">
+                            {chLessons.length} {chLessons.length === 1 ? 'lesson' : 'lessons'} · {chPct}%
+                          </span>
+                        </div>
+                        <h3 className="font-display text-sm font-bold text-[#0B1B4A] leading-snug">
+                          {ch.chapterName}
+                        </h3>
+                        {ch.description && (
+                          <p className="text-xs text-slate-500 mt-1 line-clamp-2">{ch.description}</p>
+                        )}
+                        <div className="w-full h-1.5 bg-[#EEF4FB] rounded-full overflow-hidden mt-2.5">
+                          <div
+                            className="h-full bg-[#00A8E8] rounded-full transition-all duration-300"
+                            style={{ width: `${chPct}%` }}
+                          />
+                        </div>
+                      </div>
+                      {firstLesson && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => openLesson(firstLesson.id, 'ppt')}
+                            className="px-2.5 py-1.5 text-[11px] font-semibold bg-[#0B1B4A] text-white rounded-md hover:bg-[#132866] cursor-pointer"
+                          >
+                            PPT
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openLesson(firstLesson.id, 'quiz')}
+                            className="px-2.5 py-1.5 text-[11px] font-semibold border border-amber-300 bg-amber-50 text-amber-900 rounded-md hover:bg-amber-100 cursor-pointer"
+                          >
+                            Quiz
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openLesson(firstLesson.id, 'assignment')}
+                            className="px-2.5 py-1.5 text-[11px] font-semibold border border-slate-200 text-slate-700 bg-white rounded-md hover:bg-slate-50 cursor-pointer"
+                          >
+                            Assignment
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           {/* Upcoming Lessons List */}
           <div className="bg-white border border-slate-200/80 rounded-2xl overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
+            <div className="px-5 sm:px-6 py-4 border-b border-slate-100 flex items-center justify-between">
               <h3 className="font-display text-base font-bold text-[#0B1B4A]">
-                Day-Wise Curriculum ({selectedClassName} · {selectedSubjectName})
+                Day-Wise Lessons ({selectedClassName} · {selectedSubjectName})
               </h3>
               <button
                 onClick={() => onChangeNav('curriculum')}
@@ -749,27 +971,65 @@ export function StudentPortal({
                       <div className="divide-y divide-slate-100">
                         {chLessons.map((l) => {
                           const p = progressMap.get(l.id);
+                          const statusLabel = studentOnly
+                            ? p?.status === 'completed'
+                              ? 'Completed ✓'
+                              : p?.assignmentSubmitted
+                                ? 'Submitted ✓'
+                                : p?.pptViewed
+                                  ? 'PPT viewed'
+                                  : 'Upcoming'
+                            : p?.status === 'completed'
+                              ? 'Completed ✓'
+                              : p?.theoryCompleted
+                                ? 'Theory done'
+                                : 'Upcoming';
                           return (
                             <div key={l.id} className="px-6 py-4 flex flex-wrap items-center justify-between gap-4">
                               <div>
                                 <div className="text-xs font-mono text-[#0284C7] tabular-nums">
-                                  Day {l.dayNumber} · {p?.status === 'completed' ? 'Completed ✓' : p?.theoryCompleted ? 'Theory done' : 'Upcoming'}
+                                  Day {l.dayNumber} · {statusLabel}
                                 </div>
                                 <div className="font-medium text-[#0B1B4A] mt-0.5">{l.title}</div>
                               </div>
-                              <div className="flex items-center gap-2">
-                                <button
-                                  onClick={() => openLesson(l.id, 'all')}
-                                  className="px-3 py-1.5 text-xs font-medium bg-[#0B1B4A] text-white rounded-lg hover:bg-[#132866] cursor-pointer"
-                                >
-                                  Open Lesson
-                                </button>
-                                <button
-                                  onClick={() => openLesson(l.id, 'ppt')}
-                                  className="px-3 py-1.5 text-xs font-medium border border-slate-200 text-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer"
-                                >
-                                  PPT
-                                </button>
+                              <div className="flex flex-wrap items-center gap-2">
+                                {!studentOnly ? (
+                                  <>
+                                    <button
+                                      onClick={() => openLesson(l.id, 'all')}
+                                      className="px-3 py-1.5 text-xs font-medium bg-[#0B1B4A] text-white rounded-lg hover:bg-[#132866] cursor-pointer"
+                                    >
+                                      Open Lesson
+                                    </button>
+                                    <button
+                                      onClick={() => openLesson(l.id, 'ppt')}
+                                      className="px-3 py-1.5 text-xs font-medium border border-slate-200 text-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer"
+                                    >
+                                      PPT
+                                    </button>
+                                  </>
+                                ) : (
+                                  <>
+                                    <button
+                                      onClick={() => openLesson(l.id, 'ppt')}
+                                      className="px-3 py-1.5 text-xs font-medium bg-[#0B1B4A] text-white rounded-lg hover:bg-[#132866] cursor-pointer"
+                                    >
+                                      PPT
+                                    </button>
+                                    <button
+                                      onClick={() => openLesson(l.id, 'quiz')}
+                                      className="px-3 py-1.5 text-xs font-medium border border-amber-300 text-amber-900 bg-amber-50 rounded-lg hover:bg-amber-100 cursor-pointer"
+                                    >
+                                      Quiz
+                                    </button>
+                                    <button
+                                      onClick={() => openLesson(l.id, 'assignment')}
+                                      className="px-3 py-1.5 text-xs font-medium border border-slate-200 text-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer"
+                                    >
+                                      Assignment
+                                    </button>
+                                  </>
+                                )}
                               </div>
                             </div>
                           );
@@ -790,27 +1050,65 @@ export function StudentPortal({
                     <div className="divide-y divide-slate-100">
                       {unmappedLessons.map((l) => {
                         const p = progressMap.get(l.id);
+                        const statusLabel = studentOnly
+                          ? p?.status === 'completed'
+                            ? 'Completed ✓'
+                            : p?.assignmentSubmitted
+                              ? 'Submitted ✓'
+                              : p?.pptViewed
+                                ? 'PPT viewed'
+                                : 'Upcoming'
+                          : p?.status === 'completed'
+                            ? 'Completed ✓'
+                            : p?.theoryCompleted
+                              ? 'Theory done'
+                              : 'Upcoming';
                         return (
                           <div key={l.id} className="px-6 py-4 flex flex-wrap items-center justify-between gap-4">
                             <div>
                               <div className="text-xs font-mono text-[#0284C7] tabular-nums">
-                                Day {l.dayNumber} · {p?.status === 'completed' ? 'Completed ✓' : p?.theoryCompleted ? 'Theory done' : 'Upcoming'}
+                                Day {l.dayNumber} · {statusLabel}
                               </div>
                               <div className="font-medium text-[#0B1B4A] mt-0.5">{l.title}</div>
                             </div>
-                            <div className="flex items-center gap-2">
-                              <button
-                                onClick={() => openLesson(l.id, 'all')}
-                                className="px-3 py-1.5 text-xs font-medium bg-[#0B1B4A] text-white rounded-lg hover:bg-[#132866] cursor-pointer"
-                              >
-                                Open Lesson
-                              </button>
-                              <button
-                                onClick={() => openLesson(l.id, 'ppt')}
-                                className="px-3 py-1.5 text-xs font-medium border border-slate-200 text-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer"
-                              >
-                                PPT
-                              </button>
+                            <div className="flex flex-wrap items-center gap-2">
+                              {!studentOnly ? (
+                                <>
+                                  <button
+                                    onClick={() => openLesson(l.id, 'all')}
+                                    className="px-3 py-1.5 text-xs font-medium bg-[#0B1B4A] text-white rounded-lg hover:bg-[#132866] cursor-pointer"
+                                  >
+                                    Open Lesson
+                                  </button>
+                                  <button
+                                    onClick={() => openLesson(l.id, 'ppt')}
+                                    className="px-3 py-1.5 text-xs font-medium border border-slate-200 text-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer"
+                                  >
+                                    PPT
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <button
+                                    onClick={() => openLesson(l.id, 'ppt')}
+                                    className="px-3 py-1.5 text-xs font-medium bg-[#0B1B4A] text-white rounded-lg hover:bg-[#132866] cursor-pointer"
+                                  >
+                                    PPT
+                                  </button>
+                                  <button
+                                    onClick={() => openLesson(l.id, 'quiz')}
+                                    className="px-3 py-1.5 text-xs font-medium border border-amber-300 text-amber-900 bg-amber-50 rounded-lg hover:bg-amber-100 cursor-pointer"
+                                  >
+                                    Quiz
+                                  </button>
+                                  <button
+                                    onClick={() => openLesson(l.id, 'assignment')}
+                                    className="px-3 py-1.5 text-xs font-medium border border-slate-200 text-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer"
+                                  >
+                                    Assignment
+                                  </button>
+                                </>
+                              )}
                             </div>
                           </div>
                         );
@@ -884,9 +1182,13 @@ export function StudentPortal({
           <div className="space-y-6">
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-5">
               <div className="bg-white border border-slate-200 rounded-xl p-5">
-                <div className="text-xs text-slate-500 mb-1">Completed Lessons</div>
+                <div className="text-xs text-slate-500 mb-1">
+                  {studentOnly ? 'PPT Decks Viewed' : 'Completed Lessons'}
+                </div>
                 <div className="font-display text-3xl font-bold text-[#0B1B4A] tabular-nums">
-                  {progressList.filter((p) => p.theoryCompleted).length}
+                  {studentOnly
+                    ? progressList.filter((p) => p.pptViewed).length
+                    : progressList.filter((p) => p.theoryCompleted).length}
                 </div>
               </div>
               <div className="bg-white border border-slate-200 rounded-xl p-5">
@@ -924,7 +1226,7 @@ export function StudentPortal({
                       <tr>
                         <th className="px-6 py-3 font-medium">Day</th>
                         <th className="px-6 py-3 font-medium">Lesson</th>
-                        <th className="px-6 py-3 font-medium">Theory</th>
+                        {!studentOnly && <th className="px-6 py-3 font-medium">Theory</th>}
                         <th className="px-6 py-3 font-medium">PPT</th>
                         <th className="px-6 py-3 font-medium">Quiz</th>
                         <th className="px-6 py-3 font-medium">Assignment</th>
@@ -937,12 +1239,12 @@ export function StudentPortal({
                         return (
                           <tr
                             key={l.id}
-                            onClick={() => openLesson(l.id, 'all')}
+                            onClick={() => openLesson(l.id, studentOnly ? 'ppt' : 'all')}
                             className="hover:bg-slate-50 cursor-pointer"
                           >
                             <td className="px-6 py-3 font-mono text-xs tabular-nums">Day {l.dayNumber}</td>
                             <td className="px-6 py-3 font-medium text-[#0B1B4A]">{l.title}</td>
-                            <td className="px-6 py-3 text-xs">{p?.theoryCompleted ? 'Done ✓' : 'Pending'}</td>
+                            {!studentOnly && <td className="px-6 py-3 text-xs">{p?.theoryCompleted ? 'Done ✓' : 'Pending'}</td>}
                             <td className="px-6 py-3 text-xs">{p?.pptViewed ? 'Viewed ✓' : 'Pending'}</td>
                             <td className="px-6 py-3 font-mono text-xs text-[#0284C7] font-semibold tabular-nums">
                               {typeof p?.score === 'number' ? `${p.score}%` : '—'}
@@ -1021,7 +1323,9 @@ export function StudentPortal({
           <div className="px-6 py-4 border-b border-slate-100">
             <h1 className="font-display text-xl font-bold text-[#0B1B4A]">Lesson Downloads</h1>
             <p className="text-xs text-slate-500 mt-0.5">
-              Download Theory PDFs, Quiz PDFs (Questions only{isStaff ? ' & Questions + Answers' : ''}), Assignment PDFs (Questions only{isStaff ? ' & Questions + Answers' : ''}), PPTX Decks, or Complete ZIP packs.
+              {studentOnly
+                ? 'Download PPTX Decks, Quiz PDFs (Questions only), and Assignment PDFs (Questions only).'
+                : `Download Theory PDFs, Quiz PDFs (Questions only${showStaffActions ? ' & Questions + Answers' : ''}), Assignment PDFs (Questions only${showStaffActions ? ' & Questions + Answers' : ''}), PPTX Decks, or Complete ZIP packs.`}
             </p>
             {downloadError && (
               <div className="mt-3 text-xs text-red-700 bg-red-50 border border-red-200 px-3 py-2 rounded-lg">
@@ -1040,14 +1344,16 @@ export function StudentPortal({
                     <div className="font-medium text-[#0B1B4A]">{l.title}</div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <button
-                      onClick={() => void handleDownloadPdf(l)}
-                      disabled={downloadingId === `pdf_${l.id}`}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-200 text-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-60"
-                    >
-                      {downloadingId === `pdf_${l.id}` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                      Theory PDF
-                    </button>
+                    {!studentOnly && (
+                      <button
+                        onClick={() => void handleDownloadPdf(l)}
+                        disabled={downloadingId === `pdf_${l.id}`}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium border border-slate-200 text-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer disabled:opacity-60"
+                      >
+                        {downloadingId === `pdf_${l.id}` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                        Theory PDF
+                      </button>
+                    )}
                     <button
                       onClick={() => void handleDownloadQuiz(l, false)}
                       disabled={downloadingId === `quizq_${l.id}`}
@@ -1056,7 +1362,7 @@ export function StudentPortal({
                       {downloadingId === `quizq_${l.id}` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
                       Quiz (Questions)
                     </button>
-                    {isStaff && (
+                    {showStaffActions && (
                       <button
                         onClick={() => void handleDownloadQuiz(l, true)}
                         disabled={downloadingId === `quizqa_${l.id}`}
@@ -1074,7 +1380,7 @@ export function StudentPortal({
                       {downloadingId === `assignq_${l.id}` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ClipboardCheck className="w-3.5 h-3.5" />}
                       Assignment (Questions)
                     </button>
-                    {isStaff && (
+                    {showStaffActions && (
                       <button
                         onClick={() => void handleDownloadAssignment(l, true)}
                         disabled={downloadingId === `assignqa_${l.id}`}
@@ -1092,14 +1398,16 @@ export function StudentPortal({
                       {downloadingId === `ppt_${l.id}` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Presentation className="w-3.5 h-3.5" />}
                       PPTX Deck
                     </button>
-                    <button
-                      onClick={() => void handleDownloadBundle(l)}
-                      disabled={downloadingId === `zip_${l.id}`}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#0B1B4A] text-white rounded-lg hover:bg-[#132866] cursor-pointer disabled:opacity-60"
-                    >
-                      {downloadingId === `zip_${l.id}` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileArchive className="w-3.5 h-3.5" />}
-                      Complete ZIP
-                    </button>
+                    {!studentOnly && (
+                      <button
+                        onClick={() => void handleDownloadBundle(l)}
+                        disabled={downloadingId === `zip_${l.id}`}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#0B1B4A] text-white rounded-lg hover:bg-[#132866] cursor-pointer disabled:opacity-60"
+                      >
+                        {downloadingId === `zip_${l.id}` ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileArchive className="w-3.5 h-3.5" />}
+                        Complete ZIP
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -1119,13 +1427,51 @@ export function StudentPortal({
             </div>
           </div>
           <div className="space-y-4">
+            <div className="bg-[#F8FBFF] border border-slate-200 rounded-xl p-4 grid sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <div className="text-slate-500">Institution</div>
+                <div className="font-bold text-[#0B1B4A] mt-0.5">nattonskillxjunior</div>
+              </div>
+              {studentDirEntry && (
+                <>
+                  <div>
+                    <div className="text-slate-500">Register No.</div>
+                    <div className="font-mono font-bold text-[#0284C7] mt-0.5">
+                      {studentDirEntry.registerNumber || '—'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-500">School Name</div>
+                    <div className="font-semibold text-[#0B1B4A] mt-0.5">
+                      {studentDirEntry.schoolName || '—'}
+                    </div>
+                  </div>
+                  {studentDirEntry.username && (
+                    <div>
+                      <div className="text-slate-500">Username</div>
+                      <div className="font-mono font-semibold text-[#0B1B4A] mt-0.5">
+                        {studentDirEntry.username}
+                      </div>
+                    </div>
+                  )}
+                  {studentDirEntry.phone && (
+                    <div>
+                      <div className="text-slate-500">Parent Phone</div>
+                      <div className="font-mono font-semibold text-[#0B1B4A] mt-0.5">
+                        {studentDirEntry.phone}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
             <div>
               <label className="block text-xs font-medium text-slate-600 mb-1">Display Name</label>
               <input
                 type="text"
                 value={displayName}
                 onChange={(e) => setDisplayName(e.target.value)}
-                className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0284C7]/30"
+                className="w-full px-3.5 py-2 text-base sm:text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0284C7]/30"
               />
             </div>
             <div>

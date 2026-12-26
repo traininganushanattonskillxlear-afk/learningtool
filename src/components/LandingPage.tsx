@@ -72,9 +72,22 @@ export function LandingPage({
   onClearAuthError,
   authError,
 }: LandingPageProps) {
+  const [studentOnlyEntry] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    const hash = window.location.hash.toLowerCase();
+    return (
+      params.get('login') === 'student' ||
+      params.get('portal') === 'student' ||
+      hash.includes('student-login') ||
+      hash.includes('student-portal')
+    );
+  });
   const [previewGrade, setPreviewGrade] = useState<'class4' | 'class9'>('class4');
   const [loginOpen, setLoginOpen] = useState(false);
-  const [authTab, setAuthTab] = useState<'student' | 'signin' | 'signup'>('signin');
+  const [authTab, setAuthTab] = useState<'student' | 'signin' | 'signup'>(
+    studentOnlyEntry ? 'student' : 'signin'
+  );
   const [accountType, setAccountType] = useState<'student' | 'teacher'>('student');
   const [selectedClassId, setSelectedClassId] = useState<string>('class_4');
   const [fullName, setFullName] = useState('');
@@ -132,6 +145,124 @@ export function LandingPage({
       setSubmitting(false);
     }
   };
+
+  if (studentOnlyEntry) {
+    return (
+      <div className="min-h-[100dvh] bg-[#F4F8FC] text-[#0B1B4A] flex flex-col items-center justify-center p-4 sm:p-6">
+        <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl shadow-xl overflow-hidden">
+          <div className="h-1.5 w-full flex">
+            <div className="flex-1 bg-[#0B1B4A]" />
+            <div className="flex-1 bg-[#00A8E8]" />
+            <div className="flex-1 bg-[#F15A29]" />
+            <div className="flex-1 bg-[#7CB518]" />
+            <div className="flex-1 bg-[#FBB03B]" />
+          </div>
+
+          <div className="p-5 sm:p-8 space-y-5">
+            <div className="text-center space-y-2">
+              <img
+                src="/assets/aistudio/skillx_junior_aa8762b5.png"
+                alt="nattonskillxjunior"
+                referrerPolicy="no-referrer"
+                className="h-20 sm:h-24 w-auto object-contain mx-auto"
+              />
+              <p className="text-xs font-bold tracking-wide text-[#0284C7]">
+                nattonskillxjunior
+              </p>
+              <h1 className="font-display text-2xl font-bold text-[#0B1B4A]">
+                Student Portal Login
+              </h1>
+              <p className="text-xs text-slate-500">
+                Enter the Username (e.g., na001) and Password shared by your teacher or admin.
+              </p>
+            </div>
+
+            {(localError || authError) && (
+              <div className="bg-red-50 border border-red-200 text-red-800 text-xs px-3.5 py-2.5 rounded-lg leading-relaxed">
+                {localError || authError}
+              </div>
+            )}
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setLocalError(null);
+                setSubmitting(true);
+                void onSignInEmail(email, password)
+                  .catch((err) => {
+                    setLocalError(err instanceof Error ? err.message : 'Invalid username or password.');
+                  })
+                  .finally(() => setSubmitting(false));
+              }}
+              className="space-y-4"
+            >
+              <div>
+                <label className="block text-xs font-semibold text-[#0B1B4A] mb-1.5">
+                  Username / Register No.
+                </label>
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="e.g., na001"
+                    autoComplete="username"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    className="w-full pl-9 pr-3.5 py-3 sm:py-2.5 text-base sm:text-sm bg-[#F8FAFC] border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]/30 focus:border-[#00A8E8]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#0B1B4A] mb-1.5">
+                  Password
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Enter password"
+                    autoComplete="current-password"
+                    className="w-full pl-9 pr-10 py-3 sm:py-2.5 text-base sm:text-sm bg-[#F8FAFC] border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]/30 focus:border-[#00A8E8]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-[#0B1B4A] cursor-pointer"
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full inline-flex items-center justify-center gap-2 py-3 sm:py-2.5 px-4 bg-[#00A8E8] text-[#06102E] text-sm font-semibold rounded-lg hover:bg-sky-300 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+                Student Sign In
+              </button>
+            </form>
+
+            <p className="text-[11px] text-center text-slate-500">
+              Need help logging in? Contact your teacher or admin.
+            </p>
+          </div>
+        </div>
+        <p className="text-[11px] text-slate-400 mt-5">
+          © 2026 nattonskillxjunior
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#F4F8FC] text-[#0B1B4A]">
@@ -535,10 +666,13 @@ export function LandingPage({
                 <div>
                   <img
                     src="/assets/aistudio/skillx_junior_aa8762b5.png"
-                    alt="NATTON SkillX Junior"
+                    alt="nattonskillxjunior"
                     referrerPolicy="no-referrer"
-                    className="h-16 sm:h-20 w-auto object-contain mb-3"
+                    className="h-16 sm:h-20 w-auto object-contain mb-2"
                   />
+                  <p className="text-[11px] font-bold tracking-wide text-[#0284C7] mb-1">
+                    nattonskillxjunior
+                  </p>
                   <h2 className="font-display text-2xl font-bold text-[#0B1B4A]">
                     {authTab === 'student'
                       ? 'Student Login'

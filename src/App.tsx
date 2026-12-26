@@ -33,6 +33,7 @@ import {
   fetchChapters,
   fetchClasses,
   fetchLessons,
+  fetchMyStudentDirectoryEntry,
   fetchRoleRequests,
   fetchStudentAttendance,
   fetchStudentDirectory,
@@ -96,10 +97,23 @@ function WorkspaceApp() {
   const [attendanceSynced, setAttendanceSynced] = useState(true);
   const [roleRequests, setRoleRequests] = useState<RoleRequest[]>([]);
   const [studentDirectory, setStudentDirectory] = useState<StudentDirectoryEntry[]>([]);
+  const [myDirectoryEntry, setMyDirectoryEntry] = useState<StudentDirectoryEntry | null>(null);
   const [studentDirectorySynced, setStudentDirectorySynced] = useState(true);
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [loadingData, setLoadingData] = useState(false);
+
+  const [studentOnlyEntry] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    const hash = window.location.hash.toLowerCase();
+    return (
+      params.get('login') === 'student' ||
+      params.get('portal') === 'student' ||
+      hash.includes('student-login') ||
+      hash.includes('student-portal')
+    );
+  });
 
   const navKey = firebaseUser ? `skillx_nav_${firebaseUser.uid}` : null;
   const [navRestoredKey, setNavRestoredKey] = useState<string | null>(null);
@@ -107,6 +121,11 @@ function WorkspaceApp() {
   // Restore saved navigation state on sign-in / refresh
   useEffect(() => {
     if (!firebaseUser || !navKey) return;
+    if (studentOnlyEntry) {
+      setMode('student');
+      setNavRestoredKey(navKey);
+      return;
+    }
     try {
       const raw = localStorage.getItem(navKey);
       if (raw) {
@@ -133,7 +152,7 @@ function WorkspaceApp() {
     }
     setMode(isStaff ? 'admin' : 'student');
     setNavRestoredKey(navKey);
-  }, [firebaseUser, navKey, isStaff]);
+  }, [firebaseUser, navKey, isStaff, studentOnlyEntry]);
 
   useEffect(() => {
     if (!navKey || navRestoredKey !== navKey) return;
@@ -205,12 +224,16 @@ function WorkspaceApp() {
         setMyAttendance(attRes.records.filter((r) => r.studentId === firebaseUser.uid));
         setRoleRequests(reqRes.requests);
         setStudentDirectory(dirRes.entries);
+        setMyDirectoryEntry(dirRes.entries.find((e) => e.uid === firebaseUser.uid) || null);
         setStudentDirectorySynced(dirRes.synced);
       } else {
-        const attRes = await fetchStudentAttendance(firebaseUser.uid).catch(() => ({
-          records: [],
-          synced: false,
-        }));
+        const [attRes, myDir] = await Promise.all([
+          fetchStudentAttendance(firebaseUser.uid).catch(() => ({
+            records: [],
+            synced: false,
+          })),
+          fetchMyStudentDirectoryEntry(firebaseUser.uid).catch(() => null),
+        ]);
         setSyllabi([]);
         setTopics([]);
         setUsers([]);
@@ -219,7 +242,8 @@ function WorkspaceApp() {
         setMyAttendance(attRes.records);
         setAttendanceSynced(attRes.synced);
         setRoleRequests([]);
-        setStudentDirectory([]);
+        setStudentDirectory(myDir ? [myDir] : []);
+        setMyDirectoryEntry(myDir);
         setAuditLogs([]);
       }
     } finally {
@@ -268,13 +292,21 @@ function WorkspaceApp() {
     );
   }
 
-  const studentMenu: Array<{ key: StudentNavKey; label: string; icon: typeof LayoutDashboard }> = [
-    { key: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    { key: 'curriculum', label: 'Curriculum', icon: Layers },
-    { key: 'assignments', label: 'Assignments', icon: ClipboardCheck },
-    { key: 'progress', label: 'Progress', icon: TrendingUp },
-    { key: 'downloads', label: 'Downloads', icon: Download },
-    { key: 'profile', label: 'Profile', icon: UserCircle2 },
+  const effectiveMode: 'student' | 'admin' =
+    studentOnlyEntry || !isStaff ? 'student' : mode;
+  const showVerificationBanner =
+    !isEmailVerified &&
+    !studentOnlyEntry &&
+    profile.role !== 'student' &&
+    !(firebaseUser.email || '').toLowerCase().endsWith('@skillxjunior.in');
+
+  const studentMenu: Array<{ key: StudentNavKey; label: string; shortLabel: string; icon: typeof LayoutDashboard }> = [
+    { key: 'dashboard', label: 'Dashboard', shortLabel: 'Home', icon: LayoutDashboard },
+    { key: 'curriculum', label: 'Course Overview', shortLabel: 'Course', icon: Layers },
+    { key: 'assignments', label: 'Assignments', shortLabel: 'Tasks', icon: ClipboardCheck },
+    { key: 'progress', label: 'Progress', shortLabel: 'Progress', icon: TrendingUp },
+    { key: 'downloads', label: 'Downloads', shortLabel: 'Files', icon: Download },
+    { key: 'profile', label: 'Profile', shortLabel: 'Profile', icon: UserCircle2 },
   ];
 
   const adminMenu: Array<{ key: AdminNavKey; label: string; icon: typeof LayoutDashboard }> = [
@@ -315,7 +347,7 @@ function WorkspaceApp() {
         </button>
       </div>
 
-      {isStaff && (
+      {isStaff && !studentOnlyEntry && (
         <div className="px-4 pt-4">
           <div className="grid grid-cols-2 gap-1 p-1 bg-[#EEF4FB] rounded-lg">
             <button
@@ -344,7 +376,7 @@ function WorkspaceApp() {
       )}
 
       <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-        {mode === 'student'
+        {effectiveMode === 'student'
           ? studentMenu.map((item) => (
               <button
                 key={item.key}
@@ -431,49 +463,66 @@ function WorkspaceApp() {
           <div className="flex-1 bg-[#7CB518]" />
           <div className="flex-1 bg-[#FBB03B]" />
         </div>
-        <header className="sticky top-1 z-10 h-20 bg-white/95 backdrop-blur-sm border-b border-slate-200/80 px-4 sm:px-6 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              onClick={() => setDrawerOpen(true)}
-              className="lg:hidden p-2 -ml-2 text-slate-600 hover:text-[#0B1B4A] cursor-pointer"
-              aria-label="Open menu"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
-            <img
-              src="/assets/aistudio/skillx_junior_aa8762b5.png"
-              alt="NATTON SkillX Junior"
-              referrerPolicy="no-referrer"
-              className="h-14 sm:h-16 w-auto object-contain lg:hidden shrink-0"
-            />
-            <div className="text-sm font-bold text-[#0B1B4A] truncate">
-              {mode === 'admin'
-                ? adminMenu.find((m) => m.key === adminNav)?.label
-                : studentMenu.find((m) => m.key === studentNav)?.label}
+        <header className="sticky top-1 z-10 bg-white/95 backdrop-blur-sm border-b border-slate-200/80 px-4 sm:px-6">
+          <div className="h-16 sm:h-20 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                onClick={() => setDrawerOpen(true)}
+                className="lg:hidden p-2 -ml-2 text-slate-600 hover:text-[#0B1B4A] cursor-pointer shrink-0"
+                aria-label="Open menu"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+              <img
+                src="/assets/aistudio/skillx_junior_aa8762b5.png"
+                alt="NATTON SkillX Junior"
+                referrerPolicy="no-referrer"
+                className="h-11 sm:h-14 w-auto object-contain lg:hidden shrink-0"
+              />
+              <div className="text-sm font-bold text-[#0B1B4A] truncate">
+                {effectiveMode === 'admin'
+                  ? adminMenu.find((m) => m.key === adminNav)?.label
+                  : studentMenu.find((m) => m.key === studentNav)?.label}
+              </div>
+            </div>
+
+            {effectiveMode === 'student' && (
+              <div className="relative flex-1 max-w-sm hidden sm:block">
+                <Search className="w-4 h-4 text-[#0284C7] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search class, chapter, or topic..."
+                  className="w-full pl-9 pr-3 py-1.5 text-sm bg-[#F4F8FC] border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]/35 focus:border-[#00A8E8]"
+                />
+              </div>
+            )}
+
+            <div className="flex items-center gap-2 shrink-0 text-xs text-slate-600 font-medium">
+              <BookOpen className="w-4 h-4 text-[#00A8E8] hidden sm:block" />
+              <span className="max-w-[110px] sm:max-w-none truncate">{profile.name}</span>
             </div>
           </div>
 
-          {mode === 'student' && (
-            <div className="relative flex-1 max-w-sm">
-              <Search className="w-4 h-4 text-[#0284C7] absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search class, chapter, or topic..."
-                className="w-full pl-9 pr-3 py-1.5 text-sm bg-[#F4F8FC] border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]/35 focus:border-[#00A8E8]"
-              />
+          {effectiveMode === 'student' && (
+            <div className="pb-2.5 sm:hidden">
+              <div className="relative">
+                <Search className="w-4 h-4 text-[#0284C7] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search topic, PPT, quiz or task..."
+                  className="w-full pl-9 pr-3 py-2 text-base bg-[#F4F8FC] border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#00A8E8]/35 focus:border-[#00A8E8]"
+                />
+              </div>
             </div>
           )}
-
-          <div className="flex items-center gap-2 shrink-0 text-xs text-slate-600 font-medium">
-            <BookOpen className="w-4 h-4 text-[#00A8E8] hidden sm:block" />
-            <span className="hidden sm:inline">{profile.name}</span>
-          </div>
         </header>
 
-        <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
-          {!isEmailVerified && (
+        <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 sm:py-8 pb-24 lg:pb-8">
+          {showVerificationBanner && (
             <div className="mb-5 bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm px-4 py-3 rounded-xl flex flex-wrap items-center justify-between gap-3">
               <span>
                 Please verify <strong>{firebaseUser.email}</strong> via the link sent to your inbox to confirm your account (required before receiving teacher or admin roles).
@@ -514,7 +563,7 @@ function WorkspaceApp() {
               <Loader2 className="w-4 h-4 animate-spin text-[#0B1B4A]" />
               Loading your curriculum...
             </div>
-          ) : mode === 'admin' && isStaff ? (
+          ) : effectiveMode === 'admin' && isStaff ? (
             <AdminPortal
               activeNav={adminNav}
               onChangeNav={setAdminNav}
@@ -545,6 +594,7 @@ function WorkspaceApp() {
                 setStudentNavTick((t) => t + 1);
               }}
               profile={profile}
+              studentDirEntry={myDirectoryEntry}
               classes={classes}
               subjects={subjects}
               chapters={chapters}
@@ -553,11 +603,41 @@ function WorkspaceApp() {
               attendanceRecords={myAttendance}
               searchQuery={searchQuery}
               isStaff={isStaff}
+              studentOnly={true}
               onRefreshProgress={() => void loadWorkspaceData()}
               onProfileUpdated={(patch) => refreshProfile(patch)}
             />
           )}
         </main>
+
+        {/* Mobile Bottom Navigation for Student Portal */}
+        {effectiveMode === 'student' && (
+          <nav
+            aria-label="Mobile student navigation"
+            className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-sm border-t border-slate-200 grid grid-cols-5 px-1 py-1.5"
+          >
+            {studentMenu.slice(0, 5).map((item) => {
+              const active = studentNav === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => {
+                    setStudentNav(item.key);
+                    setStudentNavTick((t) => t + 1);
+                    setSearchQuery('');
+                  }}
+                  className={`flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-lg text-[10px] font-semibold cursor-pointer transition-colors ${
+                    active ? 'text-[#0B1B4A] bg-[#EEF4FB]' : 'text-slate-500 hover:text-[#0B1B4A]'
+                  }`}
+                >
+                  <item.icon className={`w-4 h-4 ${active ? 'text-[#00A8E8]' : ''}`} />
+                  <span className="truncate max-w-full">{item.shortLabel}</span>
+                </button>
+              );
+            })}
+          </nav>
+        )}
       </div>
     </div>
   );

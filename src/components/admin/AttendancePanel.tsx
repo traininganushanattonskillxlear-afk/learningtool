@@ -1,7 +1,7 @@
 import { CalendarCheck2, CheckCircle2, Download, Loader2 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { mergeClassesWithDefaults } from '../../lib/classOptions.ts';
-import { saveAttendanceBatch } from '../../lib/curriculumService.ts';
+import { extractRegisterNumberFromUser, saveAttendanceBatch } from '../../lib/curriculumService.ts';
 import type {
   AttendanceRecord,
   AttendanceStatus,
@@ -70,8 +70,8 @@ export function AttendancePanel({
         ? students
         : students.filter((s) => (s.classId || 'class_4') === selectedClassId);
     return filtered.sort((a, b) => {
-      const ra = dirByUid.get(a.uid)?.registerNumber || '';
-      const rb = dirByUid.get(b.uid)?.registerNumber || '';
+      const ra = extractRegisterNumberFromUser(a, dirByUid.get(a.uid)) || '';
+      const rb = extractRegisterNumberFromUser(b, dirByUid.get(b.uid)) || '';
       if (ra && rb) return ra.localeCompare(rb, undefined, { numeric: true });
       if (ra) return -1;
       if (rb) return 1;
@@ -139,9 +139,10 @@ export function AttendancePanel({
       .filter((r) => (selectedClassId === 'all' ? true : r.classId === selectedClassId))
       .map((r) => {
         const dir = dirByUid.get(r.studentId);
+        const student = students.find((s) => s.uid === r.studentId);
         return [
           r.date,
-          dir?.registerNumber || '',
+          extractRegisterNumberFromUser(student, dir) || '',
           r.studentName,
           dir?.schoolName || '',
           allClasses.find((c) => c.id === r.classId)?.className || r.classId,
@@ -336,7 +337,7 @@ export function AttendancePanel({
                   return (
                     <tr key={s.uid} className="hover:bg-slate-50">
                       <td className="px-5 py-3 font-mono text-xs font-bold text-[#0284C7] whitespace-nowrap">
-                        {dir?.registerNumber || '—'}
+                        {extractRegisterNumberFromUser(s, dir) || '—'}
                       </td>
                       <td className="px-4 py-3">
                         <div className="font-medium text-[#0B1B4A]">{s.name}</div>

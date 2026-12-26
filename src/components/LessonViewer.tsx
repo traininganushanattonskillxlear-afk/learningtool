@@ -98,6 +98,8 @@ interface LessonViewerProps {
   progress: StudentProgress | null;
   studentId: string;
   isStaff: boolean;
+  /** When true (e.g. Student Portal or Staff previewing Student View), only PPT, Quiz, and Assignment are accessible. */
+  studentOnly?: boolean;
   initialTab?: LessonViewerTab;
   onTabChange?: (tab: LessonViewerTab) => void;
   onBack: () => void;
@@ -119,13 +121,21 @@ export function LessonViewer({
   progress,
   studentId,
   isStaff,
+  studentOnly = false,
   initialTab = 'all',
   onTabChange,
   onBack,
   onOpenEditor,
   onProgressUpdated,
 }: LessonViewerProps) {
-  const [tab, setTab] = useState<LessonViewerTab>(initialTab);
+  const isRestrictedStudent = studentOnly || !isStaff;
+  const canStaffAct = isStaff && !studentOnly;
+  const sanitizeTab = (next: LessonViewerTab): LessonViewerTab =>
+    isRestrictedStudent && next !== 'ppt' && next !== 'quiz' && next !== 'assignment'
+      ? 'ppt'
+      : next;
+
+  const [tab, setTab] = useState<LessonViewerTab>(() => sanitizeTab(initialTab));
   const [ppt, setPpt] = useState<PptContent | null>(null);
   const [video, setVideo] = useState<VideoContent | null>(null);
   const [assignment, setAssignment] = useState<Assignment | null>(null);
@@ -155,8 +165,8 @@ export function LessonViewer({
   }, [progress]);
 
   useEffect(() => {
-    setTab(initialTab);
-  }, [initialTab, lesson.id]);
+    setTab(sanitizeTab(initialTab));
+  }, [initialTab, lesson.id, isRestrictedStudent]);
 
   useEffect(() => {
     setQuizAnswers({});
@@ -172,10 +182,10 @@ export function LessonViewer({
       try {
         const [pptData, vidData, assignData, keyData, verData, weeklyData] = await Promise.all([
           lesson.pptStatus === 'ready' || isStaff ? fetchPptContent(lesson.id).catch(() => null) : Promise.resolve(null),
-          lesson.videoStatus === 'ready' || isStaff ? fetchVideoContent(lesson.id).catch(() => null) : Promise.resolve(null),
+          !isRestrictedStudent && (lesson.videoStatus === 'ready' || canStaffAct) ? fetchVideoContent(lesson.id).catch(() => null) : Promise.resolve(null),
           lesson.assignmentStatus === 'ready' || isStaff ? fetchAssignment(lesson.id).catch(() => null) : Promise.resolve(null),
-          isStaff ? fetchAnswerKey(lesson.id).catch(() => null) : Promise.resolve(null),
-          isStaff ? fetchLessonVersions(lesson.id).catch(() => []) : Promise.resolve([]),
+          canStaffAct ? fetchAnswerKey(lesson.id).catch(() => null) : Promise.resolve(null),
+          canStaffAct ? fetchLessonVersions(lesson.id).catch(() => []) : Promise.resolve([]),
           fetchWeeklyWorksheet(lesson.id).catch(() => null),
         ]);
         if (!cancelled) {
@@ -199,7 +209,7 @@ export function LessonViewer({
     return () => {
       cancelled = true;
     };
-  }, [lesson.id, lesson.pptStatus, lesson.videoStatus, lesson.assignmentStatus, isStaff]);
+  }, [lesson.id, lesson.pptStatus, lesson.videoStatus, lesson.assignmentStatus, isStaff, isRestrictedStudent, canStaffAct]);
 
   const markProgress = async (
     patch: Parameters<typeof upsertStudentProgress>[0]['patch'],
@@ -231,7 +241,8 @@ export function LessonViewer({
     }
   };
 
-  const handleOpenTab = (next: LessonViewerTab) => {
+  const handleOpenTab = (rawNext: LessonViewerTab) => {
+    const next = sanitizeTab(rawNext);
     if (tab === 'all' && next !== 'all') {
       const targetId = `section-${next}`;
       if (document.getElementById(targetId)) {
@@ -753,7 +764,7 @@ export function LessonViewer({
         </button>
 
         <div className="flex flex-wrap items-center gap-2">
-          {isStaff && onOpenEditor && (
+          {canStaffAct && onOpenEditor && (
             <button
               onClick={onOpenEditor}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white text-[#0B1B4A] hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
@@ -774,23 +785,25 @@ export function LessonViewer({
             <Bookmark className="w-3.5 h-3.5" fill={progress?.bookmarked ? 'currentColor' : 'none'} />
             {progress?.bookmarked ? 'Bookmarked' : 'Bookmark'}
           </button>
-          <button
-            onClick={() => void runDownload('zip', () => downloadLessonZip({
-              lesson,
-              className: classNameLabel,
-              subjectName: subjectNameLabel,
-              ppt,
-              assignment,
-              answerKey: isStaff ? answerKey : null,
-              video,
-              includeQuizAnswers: isStaff,
-            }))}
-            disabled={Boolean(downloading)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#0B1B4A] text-white rounded-lg hover:bg-[#132866] transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
-          >
-            {downloading === 'zip' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileArchive className="w-3.5 h-3.5" />}
-            Download Complete ZIP
-          </button>
+          {!isRestrictedStudent && (
+            <button
+              onClick={() => void runDownload('zip', () => downloadLessonZip({
+                lesson,
+                className: classNameLabel,
+                subjectName: subjectNameLabel,
+                ppt,
+                assignment,
+                answerKey: canStaffAct ? answerKey : null,
+                video,
+                includeQuizAnswers: canStaffAct,
+              }))}
+              disabled={Boolean(downloading)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#0B1B4A] text-white rounded-lg hover:bg-[#132866] transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+            >
+              {downloading === 'zip' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileArchive className="w-3.5 h-3.5" />}
+              Download Complete ZIP
+            </button>
+          )}
         </div>
       </div>
 
@@ -839,19 +852,26 @@ export function LessonViewer({
         <div className="mt-6 pt-5 border-t border-slate-100 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
-              {[
-                { id: 'all', label: 'All-in-One Page', icon: Layers },
-                { id: 'theory', label: 'Theory', icon: BookOpen },
-                { id: 'practical', label: 'Practical', icon: FlaskConical },
-                { id: 'quiz', label: lesson.quizQuestions?.length ? `Quiz (${lesson.quizQuestions.length})` : 'Quiz', icon: ListChecks },
-                { id: 'assignment', label: 'Assignment', icon: ClipboardCheck },
-                { id: 'ppt', label: ppt ? `PPT (${ppt.slides.length})` : 'PPT', icon: Presentation },
-                { id: 'video', label: 'Video', icon: Video },
-              ].map((item) => (
+              {(isRestrictedStudent
+                ? [
+                    { id: 'ppt', label: ppt ? `PPT (${ppt.slides.length})` : 'PPT', icon: Presentation },
+                    { id: 'quiz', label: lesson.quizQuestions?.length ? `Quiz (${lesson.quizQuestions.length})` : 'Quiz', icon: ListChecks },
+                    { id: 'assignment', label: 'Assignment', icon: ClipboardCheck },
+                  ]
+                : [
+                    { id: 'all', label: 'All-in-One Page', icon: Layers },
+                    { id: 'theory', label: 'Theory', icon: BookOpen },
+                    { id: 'practical', label: 'Practical', icon: FlaskConical },
+                    { id: 'quiz', label: lesson.quizQuestions?.length ? `Quiz (${lesson.quizQuestions.length})` : 'Quiz', icon: ListChecks },
+                    { id: 'assignment', label: 'Assignment', icon: ClipboardCheck },
+                    { id: 'ppt', label: ppt ? `PPT (${ppt.slides.length})` : 'PPT', icon: Presentation },
+                    { id: 'video', label: 'Video', icon: Video },
+                  ]
+              ).map((item) => (
                 <button
                   key={item.id}
                   onClick={() => {
-                    const next = item.id as LessonViewerTab;
+                    const next = sanitizeTab(item.id as LessonViewerTab);
                     setTab(next);
                     onTabChange?.(next);
                     if (next === 'ppt' && ppt && !progress?.pptViewed) {
@@ -871,9 +891,15 @@ export function LessonViewer({
             </div>
 
             <div className="flex items-center gap-3 text-xs text-slate-500">
-              <span className={progress?.theoryCompleted ? 'text-emerald-700 font-medium' : ''}>
-                Theory {progress?.theoryCompleted ? '✓' : '○'}
-              </span>
+              {isRestrictedStudent ? (
+                <span className={progress?.pptViewed ? 'text-emerald-700 font-medium' : ''}>
+                  PPT {progress?.pptViewed ? '✓' : '○'}
+                </span>
+              ) : (
+                <span className={progress?.theoryCompleted ? 'text-emerald-700 font-medium' : ''}>
+                  Theory {progress?.theoryCompleted ? '✓' : '○'}
+                </span>
+              )}
               {typeof progress?.score === 'number' && (
                 <span className="text-[#0284C7] font-medium tabular-nums">
                   Quiz {progress.score}%
@@ -885,7 +911,7 @@ export function LessonViewer({
             </div>
           </div>
 
-          {tab === 'all' && (
+          {!isRestrictedStudent && tab === 'all' && (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-2 text-xs text-slate-600">
               <span className="font-semibold text-[#0B1B4A]">Jump to:</span>
               <button type="button" onClick={() => scrollToSection('section-theory')} className="hover:text-[#0284C7] underline-offset-2 hover:underline cursor-pointer">
@@ -906,7 +932,7 @@ export function LessonViewer({
               <button type="button" onClick={() => scrollToSection('section-assignment')} className="hover:text-[#0284C7] underline-offset-2 hover:underline cursor-pointer">
                 06 Assignment
               </button>
-              {isStaff && (
+              {canStaffAct && (
                 <button type="button" onClick={() => scrollToSection('section-admin-details')} className="text-[#F15A29] font-medium hover:underline cursor-pointer">
                   07 Answer Key &amp; Admin Details
                 </button>
@@ -914,7 +940,7 @@ export function LessonViewer({
             </div>
           )}
 
-          {isStaff && tab === 'all' && (
+          {canStaffAct && tab === 'all' && (
             <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 pt-2 text-[11px]">
               {[
                 { label: 'Theory', ready: Boolean(lesson.hook || lesson.detailedExplanation) },
@@ -955,7 +981,7 @@ export function LessonViewer({
       )}
 
       {/* SECTION 01: THEORY */}
-      {(tab === 'all' || tab === 'theory') && (
+      {!isRestrictedStudent && (tab === 'all' || tab === 'theory') && (
         <div id="section-theory" className="space-y-6 scroll-mt-24">
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
             <div className="flex items-center gap-3">
@@ -1367,7 +1393,7 @@ export function LessonViewer({
       )}
 
       {/* SECTION 02: PRACTICAL */}
-      {(tab === 'all' || tab === 'practical') && (
+      {!isRestrictedStudent && (tab === 'all' || tab === 'practical') && (
         <div id="section-practical" className="space-y-5 scroll-mt-24">
           <div className={`flex flex-wrap items-center justify-between gap-3 pt-4 ${tab === 'all' ? 'border-t border-slate-200/80' : ''}`}>
             <div className="flex items-center gap-3">
@@ -1500,7 +1526,7 @@ export function LessonViewer({
                 {tab === 'all' ? '03 · Quick Quiz' : 'Quick Quiz'}
               </h2>
             </div>
-            {isStaff && (
+            {canStaffAct && (
               <button
                 onClick={() => void handleGenerateQuizOnly()}
                 disabled={preparing}
@@ -1517,12 +1543,12 @@ export function LessonViewer({
               <div>
                 <h3 className="font-display font-bold text-[#0B1B4A]">Quiz not prepared yet</h3>
                 <p className="text-sm text-slate-500 mt-1">
-                  {isStaff
+                  {canStaffAct
                     ? 'Generate a 5-question interactive MCQ quiz based on today’s topic and examples.'
                     : 'Your teacher will publish the quiz for this lesson soon.'}
                 </p>
               </div>
-              {isStaff && (
+              {canStaffAct && (
                 <div className="flex flex-wrap items-center justify-center gap-2.5">
                   <button
                     onClick={() => void handleGenerateQuizOnly()}
@@ -1561,7 +1587,7 @@ export function LessonViewer({
                     {downloading === 'quiz-q-pdf' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
                     Quiz Questions PDF
                   </button>
-                  {isStaff && (
+                  {canStaffAct && (
                     <button
                       onClick={() => void runDownload('quiz-qa-pdf', () => downloadQuizPdf(lesson, classNameLabel, subjectNameLabel, true))}
                       disabled={Boolean(downloading)}
@@ -1699,7 +1725,7 @@ export function LessonViewer({
                   Generate a branded chapter-wise presentation with detailed definitions, real-world examples, check questions, and answers revealed at the end of the slides — with the company logo on every slide.
                 </p>
               </div>
-              {isStaff && (
+              {canStaffAct && (
                 <button
                   onClick={() => void handleGenerateChapterPpt()}
                   disabled={preparing}
@@ -1722,7 +1748,7 @@ export function LessonViewer({
                   )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {isStaff && (
+                  {canStaffAct && (
                     <button
                       onClick={() => void handleGenerateChapterPpt()}
                       disabled={preparing}
@@ -1732,12 +1758,14 @@ export function LessonViewer({
                       Regenerate Chapter PPT
                     </button>
                   )}
-                  <button
-                    onClick={() => setShowNotes((v) => !v)}
-                    className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-200 text-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer"
-                  >
-                    {showNotes ? 'Hide Speaker Notes' : 'Show Speaker Notes'}
-                  </button>
+                  {canStaffAct && (
+                    <button
+                      onClick={() => setShowNotes((v) => !v)}
+                      className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-200 text-slate-700 rounded-lg hover:bg-slate-50 cursor-pointer"
+                    >
+                      {showNotes ? 'Hide Speaker Notes' : 'Show Speaker Notes'}
+                    </button>
+                  )}
                   <button
                     onClick={() => void runDownload('pptx', () => downloadPptxDeck(lesson, ppt, classNameLabel, subjectNameLabel))}
                     disabled={Boolean(downloading)}
@@ -1921,7 +1949,7 @@ export function LessonViewer({
                                 >
                                   {currentSlide.visualCue || visual.label}
                                 </p>
-                                {isStaff && (
+                                {canStaffAct && (
                                   <button
                                     type="button"
                                     onClick={() => setShowImagePicker((v) => !v)}
@@ -1937,7 +1965,7 @@ export function LessonViewer({
                                   </button>
                                 )}
                               </div>
-                              {isStaff && showImagePicker && (
+                              {canStaffAct && showImagePicker && (
                                 <div className="bg-white border border-slate-200 rounded-lg p-2.5 space-y-2 text-[#0B1B4A]">
                                   <div className="grid grid-cols-3 gap-1.5 max-h-56 overflow-y-auto pr-0.5">
                                     {SLIDE_VISUAL_LIST.map((item) => (
@@ -2076,7 +2104,7 @@ export function LessonViewer({
       )}
 
       {/* SECTION 05: VIDEO SCRIPT */}
-      {(tab === 'all' || tab === 'video') && (
+      {!isRestrictedStudent && (tab === 'all' || tab === 'video') && (
         <div id="section-video" className="space-y-4 scroll-mt-24">
           {tab === 'all' && (
             <div className="flex items-center gap-3 pt-4 border-t border-slate-200/80">
@@ -2248,7 +2276,7 @@ export function LessonViewer({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {isStaff && (
+                {canStaffAct && (
                   <button
                     onClick={() => void handleGenerateWeeklyWorksheet(false)}
                     disabled={preparing}
@@ -2394,7 +2422,7 @@ export function LessonViewer({
                 <h3 className="font-display font-bold text-[#0B1B4A] mb-1">Assignment coming soon</h3>
                 <p className="text-sm text-slate-500">Once generated and published, today’s practice tasks will appear here.</p>
               </div>
-              {isStaff && (
+              {canStaffAct && (
                 <button
                   onClick={() => void handlePrepareBundle()}
                   disabled={preparing}
@@ -2423,7 +2451,7 @@ export function LessonViewer({
                     {downloading === 'assign-pdf' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
                     Assignment Questions PDF
                   </button>
-                  {isStaff && answerKey && (
+                  {canStaffAct && answerKey && (
                     <>
                       <button
                         onClick={() => setShowAnswerKey((v) => !v)}
@@ -2496,7 +2524,7 @@ export function LessonViewer({
               </section>
 
               {/* Staff-Only Answer Key */}
-              {isStaff && showAnswerKey && answerKey && (
+              {canStaffAct && showAnswerKey && answerKey && (
                 <section className="bg-amber-50 border border-amber-200 rounded-xl p-5 space-y-4">
                   <div className="text-xs font-semibold text-amber-900">
                     Teacher & Admin Answer Key (Hidden from Students)
@@ -2533,7 +2561,7 @@ export function LessonViewer({
       )}
 
       {/* SECTION 07: STAFF-ONLY ADMIN STORED RECORD, ANSWER KEY, QUALITY CHECK & VERSION HISTORY */}
-      {isStaff && (tab === 'all') && (
+      {canStaffAct && (tab === 'all') && (
         <div id="section-admin-details" className="space-y-5 scroll-mt-24 pt-4 border-t border-slate-200/80">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -2671,7 +2699,7 @@ export function LessonViewer({
       )}
 
       {/* Lesson Completion Summary Card */}
-      {(isComplete || progress?.theoryCompleted) && (
+      {(isComplete || (isRestrictedStudent ? (progress?.pptViewed || progress?.assignmentSubmitted || typeof progress?.score === 'number') : progress?.theoryCompleted)) && (
         <div className="bg-white border border-emerald-200 rounded-2xl p-6 flex flex-wrap items-center justify-between gap-4">
           <div>
             <h3 className="font-display text-lg font-bold text-[#0B1B4A]">
@@ -2681,9 +2709,15 @@ export function LessonViewer({
               Day {lesson.dayNumber} — {lesson.title}
             </p>
             <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 mt-2">
-              <span>Theory {progress?.theoryCompleted ? '✓' : 'pending'}</span>
-              <span aria-hidden="true">·</span>
+              {!isRestrictedStudent && (
+                <>
+                  <span>Theory {progress?.theoryCompleted ? '✓' : 'pending'}</span>
+                  <span aria-hidden="true">·</span>
+                </>
+              )}
               <span>PPT {progress?.pptViewed ? '✓' : 'pending'}</span>
+              <span aria-hidden="true">·</span>
+              <span>Quiz {typeof progress?.score === 'number' ? `${progress.score}%` : 'pending'}</span>
               <span aria-hidden="true">·</span>
               <span>Assignment {progress?.assignmentSubmitted ? '✓' : 'pending'}</span>
             </div>

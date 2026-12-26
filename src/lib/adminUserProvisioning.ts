@@ -22,7 +22,10 @@ import { adminUpdateUser } from './curriculumService.ts';
 import { auth as primaryAuth } from './firebase.ts';
 
 const SECONDARY_APP_NAME = 'skillx_account_provisioner';
+export const INSTITUTION_NAME = 'nattonskillxjunior';
 export const STUDENT_LOGIN_DOMAIN = 'skillxjunior.in';
+export const PLATFORM_LOGIN_URL = 'https://learningtool-tau.vercel.app/';
+export const STUDENT_PORTAL_LOGIN_URL = 'https://learningtool-tau.vercel.app/?login=student';
 
 function getSecondaryFirebase(): { app: FirebaseApp; auth: Auth; db: Firestore } {
   const existing = getApps().find((a) => a.name === SECONDARY_APP_NAME);
@@ -142,6 +145,7 @@ export interface ProvisionAccountResult {
   registerNumber?: string;
   schoolName?: string;
   username?: string;
+  phone?: string;
   rolePromoted?: boolean;
   verificationSent?: boolean;
   error?: string;
@@ -239,6 +243,32 @@ export async function createAccountByAdmin(
 }
 
 /**
+ * Verifies a student's actual Firebase Auth password via the secondary app
+ * so the Admin is never logged out and no dummy/unverified password is saved.
+ */
+export async function verifyUserCredentialsByAdmin(params: {
+  email: string;
+  password: string;
+}): Promise<void> {
+  const email = usernameToAuthEmail(params.email);
+  if (!email) throw new Error('Student username/email is missing.');
+  if (!params.password) throw new Error('Enter the student’s password to verify.');
+
+  const { auth: secondaryAuth } = getSecondaryFirebase();
+  try {
+    await signInWithEmailAndPassword(secondaryAuth, email, params.password);
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code || '';
+    if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+      throw new Error('That password does not match this student’s actual login password.');
+    }
+    throw new Error(mapProvisionAuthError(err));
+  } finally {
+    await signOut(secondaryAuth).catch(() => undefined);
+  }
+}
+
+/**
  * Changes a student's real Firebase Auth password from the Admin Panel using the secondary app
  * so the currently signed-in Admin is never logged out.
  */
@@ -255,8 +285,14 @@ export async function changeUserPasswordByAdmin(params: {
   const { auth: secondaryAuth } = getSecondaryFirebase();
   try {
     const cred = await signInWithEmailAndPassword(secondaryAuth, email, params.currentPassword);
-    await updatePassword(cred.user, params.newPassword);
+    if (params.currentPassword !== params.newPassword) {
+      await updatePassword(cred.user, params.newPassword);
+    }
   } catch (err) {
+    const code = (err as { code?: string } | null)?.code || '';
+    if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+      throw new Error('Current password does not match this student’s actual login password.');
+    }
     throw new Error(mapProvisionAuthError(err));
   } finally {
     await signOut(secondaryAuth).catch(() => undefined);
@@ -268,8 +304,25 @@ export async function sendPasswordResetToUser(email: string): Promise<void> {
 }
 
 export function getAppLoginUrl(): string {
-  if (typeof window === 'undefined') return 'https://lessonplantool.vercel.app/#top';
-  return `${window.location.origin}/#top`;
+  return PLATFORM_LOGIN_URL;
+}
+
+export function getStudentLoginUrl(): string {
+  return STUDENT_PORTAL_LOGIN_URL;
+}
+
+export function normalizeWhatsAppPhone(phone?: string): string {
+  if (!phone) return '';
+  const digits = phone.replace(/\D+/g, '');
+  if (!digits) return '';
+  if (digits.length === 10) return `91${digits}`;
+  return digits;
+}
+
+export function buildWhatsAppHref(message: string, phone?: string): string {
+  const digits = normalizeWhatsAppPhone(phone);
+  const encoded = encodeURIComponent(message);
+  return digits ? `https://wa.me/${digits}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
 }
 
 export function buildCredentialsShareMessage(params: {
@@ -283,26 +336,29 @@ export function buildCredentialsShareMessage(params: {
   role: string;
   loginUrl?: string;
 }): string {
-  const url = params.loginUrl || getAppLoginUrl();
-  const roleLabel = params.role === 'teacher' ? 'Teacher' : 'Student';
+  const isStudent = params.role !== 'teacher' && params.role !== 'admin' && params.role !== 'super_admin';
+  const url = params.loginUrl || (isStudent ? getStudentLoginUrl() : getAppLoginUrl());
   const lines = [
     `Hello ${params.name},`,
     '',
-    `Your NATTON SkillX Junior (${roleLabel}) account is ready!`,
+    isStudent
+      ? `Your ${INSTITUTION_NAME} Student Portal is ready!`
+      : `Your ${INSTITUTION_NAME} (Teacher) account is ready!`,
+    `Institution: ${INSTITUTION_NAME}`,
   ];
   if (params.registerNumber) lines.push(`Register No: ${params.registerNumber}`);
   if (params.schoolName) lines.push(`School: ${params.schoolName}`);
   lines.push(`Class: ${params.className}`);
-  lines.push(`Login Link: ${url}`);
+  lines.push(`${isStudent ? 'Student Portal Link' : 'Login Link'}: ${url}`);
   lines.push(`Username: ${params.username || params.email}`);
   if (params.password) {
     lines.push(`Password: ${params.password}`);
   } else {
-    lines.push(`Password: Ask your Admin/Teacher if you need a password update.`);
+    lines.push('Password: Ask your Admin/Teacher if you need a password update.');
   }
   lines.push('');
-  if (params.role === 'student') {
-    lines.push('Click "Student Login" on the home page and enter your Username and Password.');
+  if (isStudent) {
+    lines.push('Open the link above and sign in with your Username and Password.');
   } else {
     lines.push('Click "Start Learning" → Admin / Staff Login and enter your email and password.');
     lines.push('Note: Verify your email inbox once to activate Teacher Panel access.');

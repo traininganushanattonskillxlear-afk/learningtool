@@ -349,6 +349,7 @@
         "classId": { "type": "string", "maxLength": 64 },
         "username": { "type": "string", "minLength": 1, "maxLength": 64 },
         "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 32 },
         "createdBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
